@@ -29,9 +29,39 @@ export interface CrmContactItem {
   department?: string;
   social_linkedin?: string;
   social_whatsapp?: string;
+  social_wechat?: string;
   notes?: string;
   // source_session 保留在后端，供内部业务使用，前端不予展示
   source_session?: string;
+}
+
+/**
+ * 格式化输出: 严格过滤内部溯源字段 (source_session)，供所有面向终端用户的接口复用
+ */
+export function sanitizeContactForFrontend(c: any) {
+  return {
+    id: c.id,
+    email: c.email,
+    company_name: c.company_name,
+    contact_name: c.contact_name || '',
+    job_title: c.job_title || '',
+    phone: c.phone || '',
+    fax: c.fax || '',
+    address: c.address || '',
+    country: c.country || '',
+    industry: c.industry || '',
+    products: c.products || '',
+    website_domain: c.website_domain || '',
+    verify_status: c.verify_status || 'unverified',
+    last_verified_at: c.last_verified_at || null,
+    gender: c.gender || 'unknown',
+    birthday: c.birthday || '',
+    department: c.department || '',
+    social_linkedin: c.social_linkedin || '',
+    social_whatsapp: c.social_whatsapp || '',
+    social_wechat: c.social_wechat || '',
+    notes: c.notes || '',
+  };
 }
 
 // 寻找本地 contacts.db 路径
@@ -55,15 +85,13 @@ function getSqliteDbPath(): string | null {
 // SQLite 查询适配器
 function querySqlite(dbPath: string, sql: string, params: any[] = []): any[] {
   try {
-    // 优先使用 Node.js 内置原生 node:sqlite (Node 22+)
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(dbPath, { readOnly: false });
     const stmt = db.prepare(sql);
     const rows = stmt.all(...params);
     db.close();
     return rows;
-  } catch (err) {
-    // 若内置模块受阻，通过轻量 Python 适配查询
+  } catch {
     const { execFileSync } = require('child_process');
     const pyScript = `
 import sqlite3, json, sys
@@ -115,7 +143,79 @@ conn.close()
 }
 
 /**
- * 根据报告 ID 检索关联联系人
+ * 提取报告对应的目标企业名称与纯净根域名
+ */
+export async function extractReportCompanyMeta(
+  reportId: string,
+  dbClient?: any
+): Promise<{
+  exists: boolean;
+  reportTitle: string;
+  category: string;
+  companyName: string;
+  cleanCompanyName: string;
+  websiteDomain: string;
+}> {
+  const client = dbClient || (await pool.connect());
+  const releaseNeeded = !dbClient;
+
+  try {
+    const res = await client.query(
+      `SELECT r.title, r.category, r.content_html, e.canonical_name 
+       FROM reports r
+       LEFT JOIN entities e ON r.primary_entity_id = e.id
+       WHERE r.id = $1`,
+      [reportId]
+    );
+
+    if (res.rows.length === 0) {
+      return {
+        exists: false,
+        reportTitle: '',
+        category: '',
+        companyName: '',
+        cleanCompanyName: '',
+        websiteDomain: '',
+      };
+    }
+
+    const reportHtml = res.rows[0].content_html || '';
+    const reportTitle = res.rows[0].title || '';
+    const category = res.rows[0].category || '';
+    const primaryEntityName = res.rows[0].canonical_name || '';
+
+    let websiteUrl = '';
+    let metaCompanyName = '';
+
+    if (reportHtml) {
+      const siteMatch = reportHtml.match(/<meta[^>]*?name=["']company_website["'][^>]*?content=["']([^"']*?)["']/i);
+      if (siteMatch) websiteUrl = siteMatch[1].trim();
+
+      const compMatch = reportHtml.match(/<meta[^>]*?name=["']company_name["'][^>]*?content=["']([^"']*?)["']/i);
+      if (compMatch) metaCompanyName = compMatch[1].trim();
+    }
+
+    const websiteDomain = extractRootDomain(websiteUrl);
+    const companyName = metaCompanyName || primaryEntityName || reportTitle.split(/ - | 360°/)[0].trim();
+    const cleanCompanyName = cleanCompanyNameForLookup(companyName);
+
+    return {
+      exists: true,
+      reportTitle,
+      category,
+      companyName,
+      cleanCompanyName,
+      websiteDomain,
+    };
+  } finally {
+    if (releaseNeeded && client.release) {
+      client.release();
+    }
+  }
+}
+
+/**
+ * 根据报告 ID 检索关联联系人（PostgreSQL 生产主库优先，非测试环境降级本地 SQLite）
  */
 export async function getContactsForReport(reportId: string, dbClient?: any): Promise<{
   companyName: string;
@@ -123,137 +223,99 @@ export async function getContactsForReport(reportId: string, dbClient?: any): Pr
   contacts: CrmContactItem[];
 }> {
   const client = dbClient || (await pool.connect());
-  let releaseNeeded = !dbClient;
-
-  let reportHtml = '';
-  let reportTitle = '';
-  let primaryEntityName = '';
+  const releaseNeeded = !dbClient;
 
   try {
-    const res = await client.query(
-      `SELECT r.title, r.content_html, e.canonical_name 
-       FROM reports r
-       LEFT JOIN entities e ON r.primary_entity_id = e.id
-       WHERE r.id = $1`,
-      [reportId]
-    );
+    const meta = await extractReportCompanyMeta(reportId, client);
+    const { companyName, cleanCompanyName: cleanComp, websiteDomain } = meta;
 
-    if (res.rows.length > 0) {
-      reportHtml = res.rows[0].content_html || '';
-      reportTitle = res.rows[0].title || '';
-      primaryEntityName = res.rows[0].canonical_name || '';
+    let contacts: CrmContactItem[] = [];
+
+    // 1. 优先从 PostgreSQL crm_contacts 主库检索（含 UGC 审核通过的新增联系人）
+    try {
+      if (websiteDomain) {
+        const pgRes = await client.query(
+          `SELECT id, email, company_name, clean_company_name, website, website_domain,
+                  contact_name, job_title, phone, fax, address, zip_code, country,
+                  industry, products, verify_status, last_verified_at,
+                  gender, birthday, department, social_linkedin, social_whatsapp, social_wechat, notes,
+                  source_session
+           FROM crm_contacts 
+           WHERE website_domain = $1 OR email_domain = $1
+           ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+          [websiteDomain]
+        );
+        contacts = pgRes.rows;
+      }
+
+      if (contacts.length === 0 && cleanComp && cleanComp.length >= 3) {
+        const pgRes = await client.query(
+          `SELECT id, email, company_name, clean_company_name, website, website_domain,
+                  contact_name, job_title, phone, fax, address, zip_code, country,
+                  industry, products, verify_status, last_verified_at,
+                  gender, birthday, department, social_linkedin, social_whatsapp, social_wechat, notes,
+                  source_session
+           FROM crm_contacts 
+           WHERE clean_company_name = $1 
+           ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+          [cleanComp]
+        );
+        contacts = pgRes.rows;
+      }
+    } catch {
+      // 容错处理：若 PG 尚未建表或未同步，静默降级
     }
+
+    // 2. 若 PG 无结果且非自动化测试环境，降级查询本地 SQLite
+    if (contacts.length === 0 && process.env.NODE_ENV !== 'test') {
+      const sqlitePath = getSqliteDbPath();
+      if (sqlitePath) {
+        try {
+          if (websiteDomain) {
+            contacts = querySqlite(
+              sqlitePath,
+              `SELECT id, email, company_name, clean_company_name, website, website_domain,
+                      contact_name, job_title, phone, fax, address, zip_code, country,
+                      industry, products, verify_status, last_verified_at,
+                      gender, birthday, department, social_linkedin, social_whatsapp, notes,
+                      source_session
+               FROM crm_contacts 
+               WHERE website_domain = ? OR email_domain = ?
+               ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+              [websiteDomain, websiteDomain]
+            );
+          }
+
+          if (contacts.length === 0 && cleanComp && cleanComp.length >= 3) {
+            contacts = querySqlite(
+              sqlitePath,
+              `SELECT id, email, company_name, clean_company_name, website, website_domain,
+                      contact_name, job_title, phone, fax, address, zip_code, country,
+                      industry, products, verify_status, last_verified_at,
+                      gender, birthday, department, social_linkedin, social_whatsapp, notes,
+                      source_session
+               FROM crm_contacts 
+               WHERE clean_company_name = ? 
+               ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+              [cleanComp]
+            );
+          }
+        } catch (e) {
+          console.error('[CRM Service] SQLite 查询出错:', e);
+        }
+      }
+    }
+
+    return {
+      companyName,
+      websiteDomain,
+      contacts,
+    };
   } finally {
     if (releaseNeeded && client.release) {
       client.release();
     }
   }
-
-  // 1. 从报告 HTML head 中提取元数据
-  let websiteUrl = '';
-  let metaCompanyName = '';
-
-  if (reportHtml) {
-    const siteMatch = reportHtml.match(/<meta[^>]*?name=["']company_website["'][^>]*?content=["']([^"']*?)["']/i);
-    if (siteMatch) websiteUrl = siteMatch[1].trim();
-
-    const compMatch = reportHtml.match(/<meta[^>]*?name=["']company_name["'][^>]*?content=["']([^"']*?)["']/i);
-    if (compMatch) metaCompanyName = compMatch[1].trim();
-  }
-
-  const websiteDomain = extractRootDomain(websiteUrl);
-  const companyName = metaCompanyName || primaryEntityName || reportTitle.split(/ - | 360°/)[0].trim();
-  const cleanComp = cleanCompanyNameForLookup(companyName);
-
-  let contacts: CrmContactItem[] = [];
-
-  // 2. 优先尝试本地 SQLite 查询
-  const sqlitePath = getSqliteDbPath();
-  if (sqlitePath) {
-    try {
-      if (websiteDomain) {
-        // 第一优先级: 根域名精准碰撞
-        contacts = querySqlite(
-          sqlitePath,
-          `SELECT id, email, company_name, clean_company_name, website, website_domain,
-                  contact_name, job_title, phone, fax, address, zip_code, country,
-                  industry, products, verify_status, last_verified_at,
-                  gender, birthday, department, social_linkedin, social_whatsapp, notes,
-                  source_session
-           FROM crm_contacts 
-           WHERE website_domain = ? 
-           ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
-          [websiteDomain]
-        );
-      }
-
-      // 第二优先级: 若未按域名匹配到，按清洗后的公司名进行匹配
-      if (contacts.length === 0 && cleanComp && cleanComp.length >= 3) {
-        contacts = querySqlite(
-          sqlitePath,
-          `SELECT id, email, company_name, clean_company_name, website, website_domain,
-                  contact_name, job_title, phone, fax, address, zip_code, country,
-                  industry, products, verify_status, last_verified_at,
-                  gender, birthday, department, social_linkedin, social_whatsapp, notes,
-                  source_session
-           FROM crm_contacts 
-           WHERE clean_company_name = ? 
-           ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
-          [cleanComp]
-        );
-      }
-    } catch (e) {
-      console.error('[CRM Service] SQLite 查询出错:', e);
-    }
-  }
-
-  // 3. 若本地库无结果或生产环境已同步至 PostgreSQL，尝试从 PG 的 crm_contacts 表中查询
-  if (contacts.length === 0) {
-    try {
-      const pgClient = await pool.connect();
-      try {
-        if (websiteDomain) {
-          const pgRes = await pgClient.query(
-            `SELECT id, email, company_name, clean_company_name, website, website_domain,
-                    contact_name, job_title, phone, fax, address, zip_code, country,
-                    industry, products, verify_status, last_verified_at,
-                    gender, birthday, department, social_linkedin, social_whatsapp, notes,
-                    source_session
-             FROM crm_contacts 
-             WHERE website_domain = $1 
-             ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
-            [websiteDomain]
-          );
-          contacts = pgRes.rows;
-        }
-
-        if (contacts.length === 0 && cleanComp && cleanComp.length >= 3) {
-          const pgRes = await pgClient.query(
-            `SELECT id, email, company_name, clean_company_name, website, website_domain,
-                    contact_name, job_title, phone, fax, address, zip_code, country,
-                    industry, products, verify_status, last_verified_at,
-                    gender, birthday, department, social_linkedin, social_whatsapp, notes,
-                    source_session
-             FROM crm_contacts 
-             WHERE clean_company_name = $1 
-             ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
-            [cleanComp]
-          );
-          contacts = pgRes.rows;
-        }
-      } finally {
-        pgClient.release();
-      }
-    } catch {
-      // 容错处理：若 PG 尚未建表或未同步，静默降级
-    }
-  }
-
-  return {
-    companyName,
-    websiteDomain,
-    contacts,
-  };
 }
 
 /**
@@ -267,24 +329,7 @@ export async function updateContactVerifyStatus(
   const normEmail = email.trim().toLowerCase();
   let updated = false;
 
-  // 1. 更新 SQLite
-  const sqlitePath = getSqliteDbPath();
-  if (sqlitePath) {
-    try {
-      executeSqlite(
-        sqlitePath,
-        `UPDATE crm_contacts 
-         SET verify_status = ?, last_verified_at = CURRENT_TIMESTAMP, verify_provider = ?
-         WHERE lower(email) = ?`,
-        [status, provider, normEmail]
-      );
-      updated = true;
-    } catch (e) {
-      console.error('[CRM Service] SQLite 状态更新失败:', e);
-    }
-  }
-
-  // 2. 更新 PG (若有)
+  // 1. 更新 PG 主库
   try {
     const pgClient = await pool.connect();
     try {
@@ -300,6 +345,25 @@ export async function updateContactVerifyStatus(
     }
   } catch {
     // 忽略未同步时的错误
+  }
+
+  // 2. 更新本地 SQLite（非测试环境）
+  if (process.env.NODE_ENV !== 'test') {
+    const sqlitePath = getSqliteDbPath();
+    if (sqlitePath) {
+      try {
+        executeSqlite(
+          sqlitePath,
+          `UPDATE crm_contacts 
+           SET verify_status = ?, last_verified_at = CURRENT_TIMESTAMP, verify_provider = ?
+           WHERE lower(email) = ?`,
+          [status, provider, normEmail]
+        );
+        updated = true;
+      } catch (e) {
+        console.error('[CRM Service] SQLite 状态更新失败:', e);
+      }
+    }
   }
 
   return updated;
