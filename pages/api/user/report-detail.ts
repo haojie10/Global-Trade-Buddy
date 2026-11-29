@@ -3,7 +3,7 @@ import pool from '../../../lib/db';
 import { getSession } from '../../../lib/auth';
 import { localizeReportHtml } from '../../../lib/localize-report-assets';
 
-// 核心安全详情读取逻辑（供 API 和单元测试调用）
+// 核心详情读取逻辑（登录后全站报告免费在线阅读，不再扣除点数）
 export async function getReportDetail(userId: string, reportId: string, dbClient: any) {
   // 1. 获取报告元数据与全文
   const reportRes = await dbClient.query(
@@ -17,20 +17,15 @@ export async function getReportDetail(userId: string, reportId: string, dbClient
 
   const report = reportRes.rows[0];
 
-  // 2. 检查该用户是否已解锁该报告
-  const unlockRes = await dbClient.query(
-    'SELECT id FROM unlocks WHERE user_id = $1 AND report_id = $2',
-    [userId, reportId]
-  );
+  // 2. 登录用户即可免费在线阅读所有报告
+  const isUnlocked = Boolean(userId);
 
-  const isUnlocked = unlockRes.rows.length > 0;
-
-  // 查询收藏状态
-  const favRes = await dbClient.query(
-    'SELECT id FROM favorites WHERE user_id = $1 AND report_id = $2',
-    [userId, reportId]
-  );
-  const isFavorite = favRes.rows.length > 0;
+  // 查询收藏状态、已下载状态与联系人解锁状态
+  const [favRes, downloadRes, contactUnlockRes] = await Promise.all([
+    dbClient.query('SELECT id FROM favorites WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
+    dbClient.query('SELECT id FROM report_downloads WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
+    dbClient.query('SELECT id FROM report_contact_unlocks WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
+  ]);
 
   return {
     id: report.id,
@@ -39,8 +34,9 @@ export async function getReportDetail(userId: string, reportId: string, dbClient
     market_region: report.market_region,
     summary: report.summary,
     isUnlocked,
-    isFavorite,
-    // 核心安全隔离：如果没有解锁，强制为 null，防止任何敏感字段返回给前台
+    isFavorite: favRes.rows.length > 0,
+    hasDownloaded: downloadRes.rows.length > 0,
+    contactsUnlocked: contactUnlockRes.rows.length > 0,
     content_html: isUnlocked ? localizeReportHtml(report.content_html) : null,
   };
 }

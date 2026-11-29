@@ -22,7 +22,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     dbClient = await pool.connect();
     // 只用账号查询，不把密码放入 SQL 条件（防止时序攻击）
     const userRes = await dbClient.query(
-      `SELECT id, phone_number, email, role, free_quota, password, nickname, status, member_type, subscription_expires_at 
+      `SELECT id, phone_number, email, role, free_quota,
+              COALESCE(permanent_credits, 0) AS permanent_credits,
+              COALESCE(subscription_credits, 0) AS subscription_credits,
+              password, nickname, status, member_type, subscription_expires_at 
        FROM users 
        WHERE phone_number = $1 OR email = $1`,
       [phoneOrEmail]
@@ -50,6 +53,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // 验证通过，设置 httpOnly Cookie
     setSessionCookie(res, { userId: user.id, role: user.role });
 
+    const totalCredits = Number(user.permanent_credits || 0) + Number(user.subscription_credits || 0);
+
     return res.status(200).json({
       success: true,
       user: {
@@ -57,7 +62,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         phoneNumber: user.phone_number,
         email: user.email,
         role: user.role,
-        freeQuota: user.free_quota,
+        credits: totalCredits,
+        permanentCredits: Number(user.permanent_credits || 0),
+        subscriptionCredits: Number(user.subscription_credits || 0),
+        freeQuota: totalCredits,
         nickname: user.nickname
       },
     });

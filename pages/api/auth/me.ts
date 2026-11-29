@@ -17,7 +17,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   try {
     const userRes = await dbClient.query(
-      `SELECT id, phone_number, email, role, free_quota, member_type 
+      `SELECT id, phone_number, email, role, free_quota,
+              COALESCE(permanent_credits, 0) AS permanent_credits,
+              COALESCE(subscription_credits, 0) AS subscription_credits,
+              member_type, nickname
        FROM users WHERE id = $1`,
       [session.userId]
     );
@@ -27,6 +30,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     const user = userRes.rows[0];
+    const totalCredits = Number(user.permanent_credits || 0) + Number(user.subscription_credits || 0);
+
     return res.status(200).json({
       success: true,
       user: {
@@ -34,7 +39,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         phoneNumber: user.phone_number,
         email: user.email,
         role: user.role,
-        freeQuota: user.free_quota,
+        nickname: user.nickname,
+        credits: totalCredits,
+        permanentCredits: Number(user.permanent_credits || 0),
+        subscriptionCredits: Number(user.subscription_credits || 0),
+        freeQuota: totalCredits,
         memberType: user.member_type,
       },
     });

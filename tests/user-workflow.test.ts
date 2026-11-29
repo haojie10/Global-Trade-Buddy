@@ -75,7 +75,7 @@ describe('User Entire Workflow Integration Test', () => {
     // 创建一个测试邀请人
     const refUser = await createTestUser(dbClient, {
       phoneNumber: '13900001111',
-      freeQuota: 2,
+      permanentCredits: 500,
     });
     referrerId = refUser.id;
   });
@@ -121,7 +121,7 @@ describe('User Entire Workflow Integration Test', () => {
     const json = getJson();
     expect(json.success).toBe(true);
     expect(json.user.role).toBe('user');
-    expect(json.user.freeQuota).toBe(10); // 确认默认赠送 10 个额度
+    expect(json.user.credits).toBe(500); // 确认默认赠送 500 Credits
     expect(json.user.nickname).toBe('测试名');
 
     testUserId = json.user.id;
@@ -129,8 +129,8 @@ describe('User Entire Workflow Integration Test', () => {
     testSessionCookie = encodeSession({ userId: testUserId, role: 'user' });
   });
 
-  // 2. 访问未解锁报告详情
-  it('2. should restrict full content for un-unlocked reports', async () => {
+  // 2. 登录用户直接免费在线阅读报告详情
+  it('2. should allow authenticated users to read full report content for free', async () => {
     const { req, res, getStatus, getJson } = mockReqRes({
       method: 'GET',
       query: { reportId: reportId1 },
@@ -142,14 +142,14 @@ describe('User Entire Workflow Integration Test', () => {
     expect(getStatus()).toBe(200);
     const json = getJson();
     expect(json.id).toBe(reportId1);
-    expect(json.isUnlocked).toBe(false);
+    expect(json.isUnlocked).toBe(true);
     expect(json.title).toBe('如何进军中东五金市场调研报告');
     expect(json.summary).toBe('中东地区的建筑五金需求分析...');
-    expect(json.content_html).toBeNull(); // 强制为 null，不允许偷看
+    expect(json.content_html).toContain('<h1>中东市场独家机密报告</h1>');
   });
 
-  // 3. 解锁报告扣减额度
-  it('3. should successfully unlock a report and deduct quota', async () => {
+  // 3. 兼容解锁接口为 0 Credit 免费操作（不扣减 Credits，自动收藏入图谱）
+  it('3. should successfully run unlock-action for 0 Credits and keep balance unchanged', async () => {
     const { req, res, getStatus, getJson } = mockReqRes({
       method: 'POST',
       body: { reportId: reportId1 },
@@ -161,11 +161,12 @@ describe('User Entire Workflow Integration Test', () => {
     expect(getStatus()).toBe(200);
     const json = getJson();
     expect(json.success).toBe(true);
+    expect(json.creditsCharged).toBe(0);
     expect(json.content_html).toContain('核心渠道买家名录');
 
-    // 检查数据库确认额度被扣减为 9 (10 - 1)
-    const userRes = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [testUserId]);
-    expect(userRes.rows[0].free_quota).toBe(9);
+    // 检查数据库确认 Credits 仍为 500（在线阅读免费）
+    const userRes = await dbClient.query('SELECT permanent_credits FROM users WHERE id = $1', [testUserId]);
+    expect(userRes.rows[0].permanent_credits).toBe(500);
   });
 
   // 4. 再次访问详情应该可以拿到 content_html
@@ -281,8 +282,8 @@ describe('User Entire Workflow Integration Test', () => {
     expect(json.note.content).toBe('我们公司下个季度需要联系中东五金买家。');
   });
 
-  // 8. 邀请裂变增加额度
-  it('8. should bind invitee and reward referrer and invitee', async () => {
+  // 8. 邀请裂变增加 Credits（双方各 +100）
+  it('8. should bind invitee and reward referrer and invitee with +100 Credits', async () => {
     const { req, res, getStatus, getJson } = mockReqRes({
       method: 'POST',
       body: { referrerId: referrerId },
@@ -294,50 +295,22 @@ describe('User Entire Workflow Integration Test', () => {
     expect(getStatus()).toBe(200);
     expect(getJson().success).toBe(true);
 
-    // 校验双方的额度奖励：邀请人 (2 + 3 = 5), 当前用户被邀请人 (9 + 3 = 12)
-    const refRes = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [referrerId]);
-    const userRes = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [testUserId]);
+    // 校验双方奖励：邀请人 (500 + 100 = 600), 被邀请人 (500 + 100 = 600)
+    const refRes = await dbClient.query('SELECT permanent_credits FROM users WHERE id = $1', [referrerId]);
+    const userRes = await dbClient.query('SELECT permanent_credits FROM users WHERE id = $1', [testUserId]);
 
-    expect(refRes.rows[0].free_quota).toBe(5);
-    expect(userRes.rows[0].free_quota).toBe(12);
+    expect(refRes.rows[0].permanent_credits).toBe(600);
+    expect(userRes.rows[0].permanent_credits).toBe(600);
   });
 
-  // 9. 额度扣减耗尽后，应该拦截解锁
-  it('9. should prevent unlocking once free quota is fully exhausted', async () => {
-    // 当前额度是 3 (来自 3 - 1 + 1)
-    // 解锁报告 2，额度扣减为 2
-    const { req: req2, res: res2 } = mockReqRes({
-      method: 'POST',
-      body: { reportId: reportId2 },
-      cookies: { gtb_session: testSessionCookie }
-    });
-    await unlockHandler(req2, res2);
+  // 9. Credits 为 0 时依然可以免费在线阅读与解锁报告
+  it('9. should still allow free online reading even when Credits is 0', async () => {
+    await dbClient.query('UPDATE users SET permanent_credits = 0 WHERE id = $1', [testUserId]);
 
-    // 解锁报告 3，额度扣减为 1
-    const { req: req3, res: res3 } = mockReqRes({
-      method: 'POST',
-      body: { reportId: reportId3 },
-      cookies: { gtb_session: testSessionCookie }
-    });
-    await unlockHandler(req3, res3);
-
-    // 解锁报告 4，额度扣减为 0
-    const { req: req4, res: res4 } = mockReqRes({
-      method: 'POST',
-      body: { reportId: reportId4 },
-      cookies: { gtb_session: testSessionCookie }
-    });
-    await unlockHandler(req4, res4);
-
-    // 将用户额度直接设为 0，以测试额度耗尽时的拦截逻辑
-    await dbClient.query('UPDATE users SET free_quota = 0 WHERE id = $1', [testUserId]);
-    const userRes = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [testUserId]);
-    expect(userRes.rows[0].free_quota).toBe(0);
-
-    // 再次创建一个新的测试报告 5，试图解锁
     const rep5 = await createTestReport(dbClient, {
       title: '紧固件最终测试报告',
       category: 'product',
+      contentHtml: '<p>免费在线阅读全文</p>',
     });
 
     const { req: req5, res: res5, getStatus: getStatus5, getJson: getJson5 } = mockReqRes({
@@ -347,15 +320,13 @@ describe('User Entire Workflow Integration Test', () => {
     });
 
     await unlockHandler(req5, res5);
-
-    // 验证被拦截，返回 400，以及提示额度不足
-    expect(getStatus5()).toBe(400);
-    expect(getJson5().success).toBe(false);
-    expect(getJson5().error).toContain('额度不足');
+    expect(getStatus5()).toBe(200);
+    expect(getJson5().success).toBe(true);
+    expect(getJson5().creditsCharged).toBe(0);
   });
 
-  // 10. 测试充值渠道
-  it('10. should allow recharging quota via test-recharge API', async () => {
+  // 10. 测试充值渠道（发放 +100 Credits）
+  it('10. should allow recharging Credits via test-recharge API', async () => {
     const { req, res, getStatus, getJson } = mockReqRes({
       method: 'POST',
       cookies: { gtb_session: testSessionCookie }
@@ -366,11 +337,10 @@ describe('User Entire Workflow Integration Test', () => {
     expect(getStatus()).toBe(200);
     const json = getJson();
     expect(json.success).toBe(true);
-    expect(json.newQuota).toBe(10); // 确认从 0 充值到 10
+    expect(json.credits).toBe(100);
 
-    // 数据库中的额度确为 10
-    const userRes = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [testUserId]);
-    expect(userRes.rows[0].free_quota).toBe(10);
+    const userRes = await dbClient.query('SELECT permanent_credits FROM users WHERE id = $1', [testUserId]);
+    expect(userRes.rows[0].permanent_credits).toBe(100);
   });
 
   // 11. 测试重置密码

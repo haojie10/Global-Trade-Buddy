@@ -3,6 +3,12 @@ import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { getSession } from '../../../lib/auth';
 import { localizeReportHtml } from '../../../lib/localize-report-assets';
+import {
+  CREDIT_RULES,
+  deductCredits,
+  getUserCredits,
+  InsufficientCreditsError,
+} from '../../../lib/credit-service';
 
 export function buildStandaloneHtml(report: {
   title: string;
@@ -256,53 +262,72 @@ async function reportDownloadHandler(req: NextApiRequest, res: NextApiResponse, 
 
   const report = reportRes.rows[0];
 
-  // 2. 权限校验：如果是管理员，免扣额度免限制下载
+  // 2. 统一 Credit 计费逻辑：
+  //    - 管理员免扣
+  //    - 同一账号已下载过该报告（report_downloads 中存在记录）免费复下
+  //    - 首次下载扣除 10 Credits 并持久化权益
+  let creditsCharged = 0;
+  let remainingCredits: number | null = null;
+
   if (userRole !== 'admin') {
-    // 检查是否已在线解锁
-    const unlockCheck = await dbClient.query(
-      'SELECT 1 FROM unlocks WHERE user_id = $1 AND report_id = $2',
-      [userId, reportId]
-    );
-
-    if (unlockCheck.rows.length === 0) {
-      return res.status(403).json({ error: '请先在线解锁该报告后方可下载离线版本' });
-    }
-
-    // 检查并扣除下载额度
     await dbClient.query('BEGIN');
-    const userRes = await dbClient.query(
-      'SELECT download_quota FROM users WHERE id = $1 FOR UPDATE',
-      [userId]
-    );
+    try {
+      const existingDownload = await dbClient.query(
+        'SELECT id FROM report_downloads WHERE user_id = $1 AND report_id = $2',
+        [userId, reportId]
+      );
 
-    if (userRes.rows.length === 0) {
+      if (existingDownload.rows.length > 0) {
+        const balance = await getUserCredits(dbClient, userId);
+        remainingCredits = balance.totalCredits;
+        creditsCharged = 0;
+        await dbClient.query('COMMIT');
+      } else {
+        const nextBalance = await deductCredits(dbClient, {
+          userId,
+          amount: CREDIT_RULES.REPORT_DOWNLOAD_COST,
+          txType: 'report_download',
+          refId: reportId,
+          description: `下载离线报告：${report.title}`,
+        });
+
+        await dbClient.query(
+          `INSERT INTO report_downloads (user_id, report_id, credits_spent)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (user_id, report_id) DO NOTHING`,
+          [userId, reportId, CREDIT_RULES.REPORT_DOWNLOAD_COST]
+        );
+
+        creditsCharged = CREDIT_RULES.REPORT_DOWNLOAD_COST;
+        remainingCredits = nextBalance.totalCredits;
+        await dbClient.query('COMMIT');
+      }
+    } catch (err: any) {
       await dbClient.query('ROLLBACK');
-      return res.status(404).json({ error: '用户不存在' });
+      if (err instanceof InsufficientCreditsError) {
+        return res.status(400).json({
+          error: `您的 Credits 余额不足（下载离线报告需消耗 ${CREDIT_RULES.REPORT_DOWNLOAD_COST} Credits，当前剩余 ${err.available} Credits）。邀请好友或补充采购联系人可赚取更多 Credits。`,
+          requiredCredits: CREDIT_RULES.REPORT_DOWNLOAD_COST,
+          availableCredits: err.available,
+        });
+      }
+      throw err;
     }
-
-    const downloadQuota = userRes.rows[0].download_quota ?? 0;
-    if (downloadQuota <= 0) {
-      await dbClient.query('ROLLBACK');
-      return res.status(400).json({ error: '您的离线 HTML 报告下载额度已用尽，邀请好友注册或升级 Pro 可获赠更多额度' });
-    }
-
-    // 扣减 1 次下载额度
-    await dbClient.query(
-      'UPDATE users SET download_quota = download_quota - 1 WHERE id = $1',
-      [userId]
-    );
-    await dbClient.query('COMMIT');
   }
 
   // 3. 构建高保真独立 HTML
   const standaloneHtml = buildStandaloneHtml(report);
 
-  // 4. 设置附件下载响应头
+  // 4. 设置附件下载响应头与 Credits 同步头
   const sanitizedTitle = (report.title || 'GTB_Report').replace(/[\/\\:*?"<>|]/g, '_').trim();
   const encodedFilename = encodeURIComponent(sanitizedTitle) + '.html';
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`);
+  res.setHeader('X-Credits-Charged', String(creditsCharged));
+  if (remainingCredits !== null) {
+    res.setHeader('X-Credits-Remaining', String(remainingCredits));
+  }
   return res.status(200).send(standaloneHtml);
 }
 

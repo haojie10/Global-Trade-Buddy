@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { getSession } from '../../../lib/auth';
+import { grantCredits } from '../../../lib/credit-service';
 
 async function testRechargeHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   // 安全拦截: 仅开发/测试环境允许使用测试充值通道
@@ -15,23 +16,30 @@ async function testRechargeHandler(req: NextApiRequest, res: NextApiResponse, db
   }
   const userId = session.userId;
 
-  // 1. 直接将用户的额度 free_quota 加 10 
-  const updateRes = await dbClient.query(
-    'UPDATE users SET free_quota = free_quota + 10 WHERE id = $1 RETURNING free_quota',
-    [userId]
-  );
+  await dbClient.query('BEGIN');
+  try {
+    const balance = await grantCredits(dbClient, {
+      userId,
+      amount: 100,
+      txType: 'admin_adjust',
+      refId: 'test-recharge',
+      description: '测试通道充值 100 Credits',
+    });
+    await dbClient.query('COMMIT');
 
-  if (updateRes.rows.length === 0) {
-    return res.status(404).json({ error: '用户不存在' });
+    return res.status(200).json({
+      success: true,
+      message: '充值成功（测试通道已成功发放 100 Credits）！',
+      credits: balance.totalCredits,
+      newQuota: balance.totalCredits,
+    });
+  } catch (err: any) {
+    await dbClient.query('ROLLBACK');
+    if (err.message === '用户不存在') {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+    throw err;
   }
-
-  const newQuota = updateRes.rows[0].free_quota;
-
-  return res.status(200).json({
-    success: true,
-    message: '充值成功（测试通道已成功发放 10 次额度）！',
-    newQuota
-  });
 }
 
 export default withDb(testRechargeHandler, {

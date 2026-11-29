@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import pool from '../../../lib/db';
 import { setSessionCookie } from '../../../lib/auth';
 import { checkRateLimit } from '../../../lib/rate-limit';
+import { CREDIT_RULES } from '../../../lib/credit-rules';
 
 /**
  * 校验密码强度：至少 8 位，包含字母和数字
@@ -97,25 +98,34 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     // NOTE: 角色强制为 'user'，管理员只能通过数据库手动分配，防止注册自封管理员
     const selectedRole = 'user';
-    const quota = 10;
-    const downloadQuota = 5; // 推广期新手礼包赠送 5 份离线 HTML 报告下载额度
+    const initialCredits = CREDIT_RULES.SIGNUP_BONUS; // 新用户注册即送 500 Credits
     const defaultMemberType = 'free';
     const defaultStatus = 'active';
 
     // 对密码进行 bcrypt 哈希处理（cost factor = 10）
     const passwordHash = await bcrypt.hash(password, 10);
 
+    await dbClient.query('BEGIN');
     const signupRes = await dbClient.query(
-      `INSERT INTO users (email, password, role, free_quota, download_quota, nickname, member_type, status) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) 
-       RETURNING id, email, role, free_quota, download_quota, nickname, member_type, status`,
-      [email, passwordHash, selectedRole, quota, downloadQuota, nickname, defaultMemberType, defaultStatus]
+      `INSERT INTO users (email, password, role, free_quota, download_quota, permanent_credits, subscription_credits, nickname, member_type, status) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) 
+       RETURNING id, email, role, free_quota, download_quota, permanent_credits, subscription_credits, nickname, member_type, status`,
+      [email, passwordHash, selectedRole, 0, 0, initialCredits, 0, nickname, defaultMemberType, defaultStatus]
     );
 
     const user = signupRes.rows[0];
 
+    await dbClient.query(
+      `INSERT INTO credit_transactions (user_id, delta, balance_after, tx_type, ref_id, description)
+       VALUES ($1, $2, $3, 'signup_bonus', $4, '新用户注册赠送 Credits')`,
+      [user.id, initialCredits, initialCredits, user.id]
+    );
+    await dbClient.query('COMMIT');
+
     // 注册成功后自动登录，设置 httpOnly Cookie
     setSessionCookie(res, { userId: user.id, role: user.role });
+
+    const totalCredits = Number(user.permanent_credits || 0) + Number(user.subscription_credits || 0);
 
     return res.status(200).json({
       success: true,
@@ -123,7 +133,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         id: user.id,
         email: user.email,
         role: user.role,
-        freeQuota: user.free_quota,
+        credits: totalCredits,
+        permanentCredits: Number(user.permanent_credits || 0),
+        subscriptionCredits: Number(user.subscription_credits || 0),
+        freeQuota: totalCredits,
         downloadQuota: user.download_quota,
         nickname: user.nickname,
         memberType: user.member_type,
@@ -131,6 +144,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       },
     });
   } catch (err: any) {
+    if (dbClient) {
+      await dbClient.query('ROLLBACK').catch(() => {});
+    }
     console.error('[SIGNUP ERROR] 用户注册发生异常:', err);
     if (err.code === '23505') {
       return res.status(400).json({ error: '该邮箱已被注册' });
