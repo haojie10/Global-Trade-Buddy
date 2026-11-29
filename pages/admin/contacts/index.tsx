@@ -50,7 +50,47 @@ interface ContactStats {
   unverified_contacts: number;
 }
 
+interface ContributionItem {
+  id: string;
+  report_id: string;
+  report_title: string | null;
+  submitted_by: string;
+  submitter_email: string | null;
+  submitter_nickname: string | null;
+  company_name: string;
+  website_domain: string | null;
+  contact_name: string;
+  email: string;
+  job_title: string | null;
+  department: string | null;
+  phone: string | null;
+  social_whatsapp: string | null;
+  social_wechat: string | null;
+  social_linkedin: string | null;
+  notes: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  reward_credits: number;
+  review_note: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+interface ContributionCounts {
+  total: number;
+  pending: number;
+  approved: number;
+  rejected: number;
+}
+
 export default function AdminContactsPage() {
+  const [activeTab, setActiveTab] = useState<'all' | 'contributions'>('all');
+  const [contributions, setContributions] = useState<ContributionItem[]>([]);
+  const [contribStatus, setContribStatus] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [contribCounts, setContribCounts] = useState<ContributionCounts>({ total: 0, pending: 0, approved: 0, rejected: 0 });
+  const [contribLoading, setContribLoading] = useState(false);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [verifyingContribEmail, setVerifyingContribEmail] = useState<string | null>(null);
+  const [contribVerifyResults, setContribVerifyResults] = useState<Record<string, string>>({});
   const [contacts, setContacts] = useState<CrmContactDetail[]>([]);
   const [stats, setStats] = useState<ContactStats>({
     total_contacts: 0,
@@ -77,6 +117,82 @@ export default function AdminContactsPage() {
 
   // 单条核验 loading 状态
   const [verifyingId, setVerifyingId] = useState<number | null>(null);
+
+  const fetchContributions = async (statusToFetch = contribStatus) => {
+    setContribLoading(true);
+    try {
+      const res = await fetch(`/api/admin/contacts/contributions?status=${statusToFetch}&page=1&pageSize=50`);
+      if (res.ok) {
+        const json = await res.json();
+        setContributions(json.data || []);
+        if (json.counts) setContribCounts(json.counts);
+      }
+    } catch (err) {
+      console.error('Error fetching contributions:', err);
+    } finally {
+      setContribLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchContributions(contribStatus);
+  }, [contribStatus]);
+
+  const handleReviewContribution = async (item: ContributionItem, action: 'approve' | 'reject') => {
+    if (reviewingId) return;
+    let reviewNote = '';
+    if (action === 'reject') {
+      const input = window.prompt(`确认驳回 ${item.contact_name} (${item.email})？可选填写驳回原因：`, '');
+      if (input === null) return;
+      reviewNote = input;
+    } else {
+      const ok = window.confirm(`确认通过 ${item.contact_name} (${item.email})？通过后将写入 CRM 主库并自动向提交者发放 +${item.reward_credits} Credits。`);
+      if (!ok) return;
+    }
+
+    setReviewingId(item.id);
+    try {
+      const res = await fetch('/api/admin/contacts/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contributionId: item.id, action, reviewNote }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        alert(action === 'approve' ? `✅ 已审核通过并向提交者发放 +${data.rewardGranted} Credits！` : '已驳回该条联系人提交');
+        fetchContributions(contribStatus);
+        if (action === 'approve') fetchContacts(currentPage);
+      } else {
+        alert(data.error || '操作失败');
+      }
+    } catch {
+      alert('网络请求失败');
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
+  const handleVerifyContributionEmail = async (email: string) => {
+    if (verifyingContribEmail) return;
+    setVerifyingContribEmail(email);
+    try {
+      const res = await fetch('/api/contacts/verify-single', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setContribVerifyResults(prev => ({ ...prev, [email]: `${data.status}${data.reason ? ` (${data.reason})` : ''}` }));
+      } else {
+        setContribVerifyResults(prev => ({ ...prev, [email]: data.reason || '验证失败' }));
+      }
+    } catch {
+      setContribVerifyResults(prev => ({ ...prev, [email]: '网络异常' }));
+    } finally {
+      setVerifyingContribEmail(null);
+    }
+  };
 
   // 防抖计时器
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -208,7 +324,10 @@ export default function AdminContactsPage() {
             </p>
           </div>
           <button
-            onClick={() => fetchContacts(currentPage)}
+            onClick={() => {
+              fetchContacts(currentPage);
+              fetchContributions(contribStatus);
+            }}
             className="admin-btn-secondary"
             style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
           >
@@ -216,6 +335,171 @@ export default function AdminContactsPage() {
           </button>
         </div>
 
+        {/* 顶部功能 Tab：全库联系人 / UGC 用户提交审核 */}
+        <div style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
+          <button
+            onClick={() => setActiveTab('all')}
+            className={activeTab === 'all' ? 'admin-btn-primary' : 'admin-btn-secondary'}
+            style={{ padding: '8px 18px', fontWeight: 600 }}
+          >
+            📋 全库联系人 ({stats.total_contacts.toLocaleString()})
+          </button>
+          <button
+            onClick={() => setActiveTab('contributions')}
+            className={activeTab === 'contributions' ? 'admin-btn-primary' : 'admin-btn-secondary'}
+            style={{ padding: '8px 18px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+          >
+            <span>📝 用户提交待审核</span>
+            {contribCounts.pending > 0 && (
+              <span style={{
+                background: '#ef4444',
+                color: '#fff',
+                borderRadius: '9999px',
+                fontSize: '0.72rem',
+                padding: '1px 7px',
+                fontWeight: 700,
+              }}>
+                {contribCounts.pending}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {activeTab === 'contributions' ? (
+          <div className="admin-card" style={{ padding: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '18px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {([
+                  { key: 'pending', label: `待审核 (${contribCounts.pending})` },
+                  { key: 'approved', label: `已通过 (${contribCounts.approved})` },
+                  { key: 'rejected', label: `已驳回 (${contribCounts.rejected})` },
+                  { key: 'all', label: `全部 (${contribCounts.total})` },
+                ] as const).map(tab => (
+                  <button
+                    key={tab.key}
+                    onClick={() => setContribStatus(tab.key)}
+                    className={contribStatus === tab.key ? 'admin-btn-primary' : 'admin-btn-secondary'}
+                    style={{ padding: '6px 14px', fontSize: '0.82rem' }}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--admin-text-secondary)' }}>
+                审核通过后将自动入库 CRM 主表并奖励提交者 +10 Credits（可无限累计）
+              </div>
+            </div>
+
+            {contribLoading ? (
+              <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--admin-text-secondary)' }}>正在加载提交列表...</div>
+            ) : contributions.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--admin-text-secondary)' }}>当前状态下暂无用户提交记录</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {contributions.map(item => (
+                  <div
+                    key={item.id}
+                    style={{
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid var(--admin-border)',
+                      borderRadius: '12px',
+                      padding: '16px 18px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '1rem', fontWeight: 700, color: '#fff' }}>{item.contact_name}</span>
+                          <span style={{ fontSize: '0.85rem', color: 'var(--admin-accent-light)', fontFamily: 'monospace' }}>{item.email}</span>
+                          {item.job_title && <span className="admin-badge">{item.job_title}</span>}
+                          {item.department && <span className="admin-badge">{item.department}</span>}
+                          <span className={`admin-badge ${item.status === 'approved' ? 'admin-badge-success' : item.status === 'rejected' ? 'admin-badge-error' : 'admin-badge-warning'}`}>
+                            {item.status === 'pending' ? '待审核' : item.status === 'approved' ? '已通过 (+10 Credits)' : '已驳回'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--admin-text-secondary)', marginTop: '4px' }}>
+                          目标客户: <b style={{ color: '#e2e8f0' }}>{item.company_name}</b>
+                          {item.website_domain ? ` (${item.website_domain})` : ''}
+                          {' · '}关联报告:{' '}
+                          <Link href={`/reports/${item.report_id}`} target="_blank" style={{ color: '#60a5fa' }}>
+                            {item.report_title || item.report_id}
+                          </Link>
+                        </div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--admin-text-secondary)', marginTop: '4px' }}>
+                          提交人: {item.submitter_nickname || '用户'} ({item.submitter_email || item.submitted_by}) · 提交时间: {new Date(item.created_at).toLocaleString()}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          onClick={() => handleVerifyContributionEmail(item.email)}
+                          disabled={verifyingContribEmail === item.email}
+                          className="admin-btn-secondary"
+                          style={{ padding: '6px 12px', fontSize: '0.78rem' }}
+                        >
+                          {verifyingContribEmail === item.email ? '检测中...' : '🔍 MX 检测'}
+                        </button>
+                        {item.status === 'pending' && (
+                          <>
+                            <button
+                              onClick={() => handleReviewContribution(item, 'approve')}
+                              disabled={reviewingId === item.id}
+                              className="admin-btn-primary"
+                              style={{ padding: '6px 14px', fontSize: '0.8rem', background: '#16a34a', borderColor: '#16a34a' }}
+                            >
+                              {reviewingId === item.id ? '处理中...' : `✅ 通过 (+${item.reward_credits} Credits)`}
+                            </button>
+                            <button
+                              onClick={() => handleReviewContribution(item, 'reject')}
+                              disabled={reviewingId === item.id}
+                              className="admin-btn-secondary"
+                              style={{ padding: '6px 14px', fontSize: '0.8rem', color: '#f87171', borderColor: 'rgba(248,113,113,0.4)' }}
+                            >
+                              ❌ 驳回
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 选填联系方式展示 */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', fontSize: '0.82rem', color: '#cbd5e1', background: 'rgba(0,0,0,0.18)', padding: '8px 12px', borderRadius: '8px' }}>
+                      <span>📞 电话: {item.phone || '-'}</span>
+                      <span>💬 WhatsApp: {item.social_whatsapp || '-'}</span>
+                      <span>🟢 微信: {item.social_wechat || '-'}</span>
+                      <span>
+                        🔗 LinkedIn:{' '}
+                        {item.social_linkedin ? (
+                          <a href={item.social_linkedin.startsWith('http') ? item.social_linkedin : `https://${item.social_linkedin}`} target="_blank" rel="noopener noreferrer" style={{ color: '#60a5fa' }}>
+                            查看主页 ↗
+                          </a>
+                        ) : '-'}
+                      </span>
+                      {contribVerifyResults[item.email] && (
+                        <span style={{ color: '#fbbf24' }}>⚡ MX 结果: {contribVerifyResults[item.email]}</span>
+                      )}
+                    </div>
+
+                    {item.notes && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--admin-text-secondary)' }}>
+                        备注: {item.notes}
+                      </div>
+                    )}
+                    {item.review_note && (
+                      <div style={{ fontSize: '0.8rem', color: '#fbbf24' }}>
+                        审核备注: {item.review_note}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
         {/* 核心指标统计卡片 */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '24px' }}>
           <div className="admin-card" style={{ padding: '16px 20px' }}>
@@ -625,6 +909,8 @@ export default function AdminContactsPage() {
             </div>
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* 侧边滑出/模态详情弹窗: 显示完整 CRM 结构信息 */}

@@ -247,7 +247,7 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
                 <span style={{ fontSize: '1rem', lineHeight: 1 }}>🎁</span>
                 <div>
                   <b style={{ color: '#ea580c' }}>推广期特权：</b>
-                  完成注册立享 <b>10 份在线研报解锁</b> + <b>5 份 HTML 完整离线报告下载</b> 额度！
+                  完成注册立享 <b>500 Credits</b>（全站报告免费在线阅读，可用于下载离线报告与解锁客户联系人）！
                 </div>
               </div>
 

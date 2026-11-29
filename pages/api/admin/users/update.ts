@@ -12,6 +12,7 @@ async function userUpdateHandler(req: NextApiRequest, res: NextApiResponse, dbCl
 
   const {
     userId,
+    permanentCredits,
     freeQuota,
     memberType,
     subscriptionExpiresAt,
@@ -26,14 +27,28 @@ async function userUpdateHandler(req: NextApiRequest, res: NextApiResponse, dbCl
   }
 
   // 1. 验证目标用户是否存在
-  const userCheckRes = await dbClient.query('SELECT id, email, role FROM users WHERE id = $1', [userId]);
+  const userCheckRes = await dbClient.query(
+    'SELECT id, email, role, COALESCE(permanent_credits, 0) AS permanent_credits, COALESCE(subscription_credits, 0) AS subscription_credits FROM users WHERE id = $1',
+    [userId]
+  );
   if (userCheckRes.rows.length === 0) {
     return res.status(404).json({ error: '未找到指定用户' });
   }
+  const existingUser = userCheckRes.rows[0];
 
   const updateFields: string[] = [];
   const updateValues: any[] = [];
   let paramIndex = 1;
+  let creditDelta = 0;
+  let nextPermanentCredits: number | null = null;
+
+  if (typeof permanentCredits === 'number') {
+    nextPermanentCredits = Math.max(0, Math.floor(permanentCredits));
+    creditDelta = nextPermanentCredits - Number(existingUser.permanent_credits || 0);
+    updateFields.push(`permanent_credits = $${paramIndex}`);
+    updateValues.push(nextPermanentCredits);
+    paramIndex++;
+  }
 
   if (typeof freeQuota === 'number') {
     updateFields.push(`free_quota = $${paramIndex}`);
@@ -90,11 +105,20 @@ async function userUpdateHandler(req: NextApiRequest, res: NextApiResponse, dbCl
     UPDATE users 
     SET ${updateFields.join(', ')} 
     WHERE id = $${paramIndex} 
-    RETURNING id, email, nickname, role, free_quota, member_type, subscription_expires_at, status
+    RETURNING id, email, nickname, role, free_quota, permanent_credits, subscription_credits, member_type, subscription_expires_at, status
   `;
 
   const updateRes = await dbClient.query(updateQuery, updateValues);
   const updatedUser = updateRes.rows[0];
+
+  if (creditDelta !== 0 && nextPermanentCredits !== null) {
+    const balanceAfter = nextPermanentCredits + Number(existingUser.subscription_credits || 0);
+    await dbClient.query(
+      `INSERT INTO credit_transactions (user_id, delta, balance_after, tx_type, ref_id, description)
+       VALUES ($1, $2, $3, 'admin_adjust', $4, '管理员后台手动调整 Credits')`,
+      [userId, creditDelta, balanceAfter, session.userId]
+    ).catch(() => {});
+  }
 
   return res.status(200).json({
     success: true,

@@ -10,6 +10,7 @@ import Link from 'next/link';
 import Navbar from '../../components/Navbar';
 import AuthModal from '../../components/AuthModal';
 import ReportContactsModal, { ReportContact } from '../../components/ReportContactsModal';
+import { CREDIT_RULES } from '../../lib/credit-rules';
 
 interface RelatedReport {
   id: string;
@@ -37,9 +38,11 @@ interface ReportDetailProps {
   siteUrl?: string;
   userId: string;
   userRole: string;
+  credits?: number;
   freeQuota: number;
   downloadQuota?: number;
   memberType?: string;
+  initialHasDownloaded?: boolean;
   initialIsFavorite: boolean;
   initialNoteContent: string;
   nickname?: string;
@@ -53,9 +56,11 @@ export default function ReportDetailPage({
   siteUrl,
   userId, 
   userRole, 
+  credits,
   freeQuota,
   downloadQuota = 0,
   memberType = 'free',
+  initialHasDownloaded = false,
   initialIsFavorite,
   initialNoteContent,
   nickname
@@ -63,29 +68,39 @@ export default function ReportDetailPage({
   const [unlocked, setUnlocked] = useState(report.isUnlocked);
   const [content, setContent] = useState(report.content_html);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [quota, setQuota] = useState(freeQuota);
-  const [downloadQuotaState, setDownloadQuotaState] = useState(downloadQuota);
+  const [creditsState, setCreditsState] = useState(credits ?? freeQuota);
+  const [hasDownloaded, setHasDownloaded] = useState(initialHasDownloaded);
   const [isDownloading, setIsDownloading] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [previewImgUrl, setPreviewImgUrl] = useState<string | null>(null);
 
   // 潜在采购联系人弹窗状态
   const [showContactsModal, setShowContactsModal] = useState(false);
+  const [contactsModalInitialTab, setContactsModalInitialTab] = useState<'list' | 'contribute'>('list');
   const [contactsData, setContactsData] = useState<{
     companyName: string;
     websiteDomain: string;
     contacts: ReportContact[];
     count: number;
+    isUnlocked: boolean;
+    unlockCost: number;
   } | null>(null);
 
-  // 异步获取关联联系人
+  // 异步获取关联联系人（未解锁前仅返回 count 与基础信息，严格不泄露邮箱明文）
   React.useEffect(() => {
     let isMounted = true;
     fetch(`/api/reports/${report.id}/contacts`)
       .then(res => res.json())
       .then(data => {
         if (isMounted && data.success) {
-          setContactsData(data);
+          setContactsData({
+            companyName: data.companyName || report.title,
+            websiteDomain: data.websiteDomain || '',
+            contacts: data.contacts || [],
+            count: data.count || 0,
+            isUnlocked: Boolean(data.isUnlocked),
+            unlockCost: data.unlockCost ?? CREDIT_RULES.CONTACT_UNLOCK_COST,
+          });
         }
       })
       .catch(err => console.error('[Report] 获取潜在联系人失败:', err));
@@ -93,7 +108,7 @@ export default function ReportDetailPage({
     return () => {
       isMounted = false;
     };
-  }, [report.id]);
+  }, [report.id, report.title]);
 
   // 监听 iframe 传来的图片点击预览消息
   React.useEffect(() => {
@@ -117,11 +132,11 @@ export default function ReportDetailPage({
     setUnlocked(report.isUnlocked);
     setContent(report.content_html);
     setIsFullscreen(false);
-    setQuota(freeQuota);
-    setDownloadQuotaState(downloadQuota);
+    setCreditsState(credits ?? freeQuota);
+    setHasDownloaded(initialHasDownloaded);
     setIsFav(initialIsFavorite);
     setNoteText(initialNoteContent);
-  }, [report.id, report.isUnlocked, report.content_html, freeQuota, downloadQuota, initialIsFavorite, initialNoteContent]);
+  }, [report.id, report.isUnlocked, report.content_html, credits, freeQuota, initialHasDownloaded, initialIsFavorite, initialNoteContent]);
 
   // 页面浏览量与停留时间追踪
   React.useEffect(() => {
@@ -224,10 +239,6 @@ export default function ReportDetailPage({
       setShowAuthModal(true);
       return;
     }
-    if (!unlocked) {
-      alert('该报告尚未解锁，解锁后方可加入收藏与图谱！');
-      return;
-    }
     try {
       const res = await fetch('/api/user/favorite', {
         method: 'POST',
@@ -250,12 +261,9 @@ export default function ReportDetailPage({
       setShowAuthModal(true);
       return;
     }
-    if (!unlocked) {
-      alert('请先解锁报告后再下载离线报告！');
-      return;
-    }
-    if (userRole !== 'admin' && downloadQuotaState <= 0) {
-      alert('您的离线报告下载额度已用尽！专业版每月赠送10份下载额度，邀请好友也可获赠下载额度。');
+    const needCharge = userRole !== 'admin' && !hasDownloaded;
+    if (needCharge && creditsState < CREDIT_RULES.REPORT_DOWNLOAD_COST) {
+      alert(`您的 Credits 余额不足（下载离线报告需消耗 ${CREDIT_RULES.REPORT_DOWNLOAD_COST} Credits，当前剩余 ${creditsState} Credits）。邀请好友或补充采购联系人可赚取更多 Credits。`);
       return;
     }
 
@@ -268,6 +276,7 @@ export default function ReportDetailPage({
         return;
       }
 
+      const remainingHeader = res.headers.get('X-Credits-Remaining');
       const blob = await res.blob();
       const disposition = res.headers.get('Content-Disposition') || '';
       let filename = `${report.title.replace(/[\\/:*?"<>|]/g, '_')}.html`;
@@ -289,8 +298,11 @@ export default function ReportDetailPage({
       window.URL.revokeObjectURL(downloadUrl);
       document.body.removeChild(a);
 
-      if (userRole !== 'admin') {
-        setDownloadQuotaState(prev => Math.max(0, prev - 1));
+      setHasDownloaded(true);
+      if (remainingHeader !== null && !Number.isNaN(Number(remainingHeader))) {
+        setCreditsState(Number(remainingHeader));
+      } else if (needCharge) {
+        setCreditsState(prev => Math.max(0, prev - CREDIT_RULES.REPORT_DOWNLOAD_COST));
       }
     } catch (err: any) {
       console.error('Download error:', err);
@@ -325,10 +337,10 @@ export default function ReportDetailPage({
     }
   };
 
-  // 模拟微信/支付宝扫码解锁功能
+  // 登录即可免费在线阅读完整报告
   const handleUnlock = async () => {
     if (!userId) {
-      alert('请先返回主页登录系统，再解锁报告！');
+      setShowAuthModal(true);
       return;
     }
     try {
@@ -341,13 +353,12 @@ export default function ReportDetailPage({
       if (data.success) {
         setUnlocked(true);
         setContent(data.content_html);
-        setQuota(q => Math.max(0, q - 1));
-        setIsFav(true); // 自动收藏
+        setIsFav(true);
       } else {
-        alert(data.error || '解锁失败，请充值额度');
+        alert(data.error || '加载报告失败');
       }
     } catch (err) {
-      alert('连接支付网关失败');
+      alert('连接服务器失败');
     }
   };
 
@@ -431,8 +442,7 @@ export default function ReportDetailPage({
           <Navbar
             userId={userId}
             userRole={userRole}
-            quota={quota}
-            downloadQuota={downloadQuotaState}
+            credits={creditsState}
             memberType={memberType}
             nickname={nickname}
             onShowAuthModal={() => setShowAuthModal(true)}
@@ -479,7 +489,7 @@ export default function ReportDetailPage({
             </span>
 
             <div style={{ marginLeft: 'auto', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-              {/* 下载离线 HTML 报告按钮 (已解锁时显示) */}
+              {/* 下载离线 HTML 报告按钮 (登录后可用：首次消耗 10 Credits，已下载免费复下) */}
               {unlocked && (
                 <button
                   onClick={handleDownloadHtml}
@@ -498,25 +508,36 @@ export default function ReportDetailPage({
                     fontWeight: 500,
                     transition: 'all 0.2s',
                   }}
-                  title={`离线报告下载 (当前剩余: ${downloadQuotaState} 份)`}
+                  title={
+                    userRole === 'admin' || hasDownloaded
+                      ? '再次下载离线 HTML 报告（免费）'
+                      : `下载完整离线 HTML 报告（首次消耗 ${CREDIT_RULES.REPORT_DOWNLOAD_COST} Credits，后续复下免费）`
+                  }
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                     <polyline points="7 10 12 15 17 10" />
                     <line x1="12" y1="15" x2="12" y2="3" />
                   </svg>
-                  {isDownloading ? '打包中...' : `下载离线HTML [余: ${downloadQuotaState}份]`}
+                  {isDownloading
+                    ? '打包中...'
+                    : userRole === 'admin' || hasDownloaded
+                      ? '下载离线HTML (免费复下)'
+                      : `下载离线HTML (-${CREDIT_RULES.REPORT_DOWNLOAD_COST} Credits)`}
                 </button>
               )}
 
               {/* 查看潜在采购联系人按钮 */}
               {contactsData && contactsData.count > 0 && (
                 <button
-                  onClick={() => setShowContactsModal(true)}
+                  onClick={() => {
+                    setContactsModalInitialTab('list');
+                    setShowContactsModal(true);
+                  }}
                   style={{
-                    background: 'rgba(59, 130, 246, 0.08)',
-                    border: '1px solid rgba(59, 130, 246, 0.3)',
-                    color: '#2563eb',
+                    background: contactsData.isUnlocked ? 'rgba(34, 197, 94, 0.08)' : 'rgba(59, 130, 246, 0.08)',
+                    border: contactsData.isUnlocked ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(59, 130, 246, 0.3)',
+                    color: contactsData.isUnlocked ? '#16a34a' : '#2563eb',
                     fontSize: '0.75rem',
                     padding: '4px 12px',
                     borderRadius: 'var(--border-radius)',
@@ -527,7 +548,11 @@ export default function ReportDetailPage({
                     fontWeight: 500,
                     transition: 'all 0.2s',
                   }}
-                  title={`查看该企业潜在采购决策人联系方式 (共 ${contactsData.count} 位)`}
+                  title={
+                    contactsData.isUnlocked
+                      ? `已解锁该企业 ${contactsData.count} 位采购联系人（永久免费复看）`
+                      : `查看该企业 ${contactsData.count} 位采购联系人（消耗 ${CREDIT_RULES.CONTACT_UNLOCK_COST} Credits 打包解锁）`
+                  }
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
@@ -535,7 +560,36 @@ export default function ReportDetailPage({
                     <line x1="20" y1="8" x2="20" y2="14" />
                     <line x1="23" y1="11" x2="17" y2="11" />
                   </svg>
-                  采购联系人 [{contactsData.count}位]
+                  {contactsData.isUnlocked
+                    ? `采购联系人 [${contactsData.count}位 · 已解锁]`
+                    : `采购联系人 [${contactsData.count}位 · ${CREDIT_RULES.CONTACT_UNLOCK_COST} Credits]`}
+                </button>
+              )}
+
+              {/* 客户报告均提供「补充联系人赚 +10 Credits」直达入口 */}
+              {(report.category === 'customer' || (contactsData && contactsData.count > 0)) && (
+                <button
+                  onClick={() => {
+                    setContactsModalInitialTab('contribute');
+                    setShowContactsModal(true);
+                  }}
+                  style={{
+                    background: 'rgba(255, 100, 30, 0.08)',
+                    border: '1px solid rgba(255, 100, 30, 0.3)',
+                    color: '#ea580c',
+                    fontSize: '0.75rem',
+                    padding: '4px 12px',
+                    borderRadius: 'var(--border-radius)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    fontWeight: 500,
+                    transition: 'all 0.2s',
+                  }}
+                  title={`补充该客户真实采购联系人，审核通过奖励 +${CREDIT_RULES.CONTACT_CONTRIBUTION_REWARD} Credits`}
+                >
+                  + 补充联系人 (+{CREDIT_RULES.CONTACT_CONTRIBUTION_REWARD} Credits)
                 </button>
               )}
 
@@ -543,7 +597,7 @@ export default function ReportDetailPage({
               {userId ? (
                 <button
                   onClick={handleToggleFavorite}
-                  title={unlocked ? (isFav ? '移出收藏' : '加入收藏') : '该报告尚未解锁，解锁后方可加入收藏与图谱'}
+                  title={isFav ? '移出收藏' : '加入收藏'}
                   style={{
                     background: 'transparent',
                     border: isFav ? '1px solid var(--color-accent)' : '1px solid rgba(18, 18, 18, 0.15)',
@@ -551,8 +605,7 @@ export default function ReportDetailPage({
                     fontSize: '0.75rem',
                     padding: '4px 12px',
                     borderRadius: 'var(--border-radius)',
-                    cursor: unlocked ? 'pointer' : 'not-allowed',
-                    opacity: unlocked ? 1 : 0.6,
+                    cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '4px',
@@ -562,7 +615,7 @@ export default function ReportDetailPage({
                   <svg width="12" height="12" viewBox="0 0 24 24" fill={isFav ? 'var(--color-accent)' : 'none'} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                     <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                   </svg>
-                  {isFav ? '已加入图谱 (已收藏)' : (unlocked ? '加入图谱 (点击收藏)' : '未解锁 (不可收藏)')}
+                  {isFav ? '已加入图谱 (已收藏)' : '加入图谱 (点击收藏)'}
                 </button>
               ) : (
                 <button
@@ -655,14 +708,22 @@ export default function ReportDetailPage({
                           gap: '6px',
                           transition: 'all 0.3s'
                         }}
-                        title={`离线报告下载 (当前剩余: ${downloadQuotaState} 份)`}
+                        title={
+                          userRole === 'admin' || hasDownloaded
+                            ? '再次下载离线 HTML 报告（免费）'
+                            : `离线报告下载（首次消耗 ${CREDIT_RULES.REPORT_DOWNLOAD_COST} Credits）`
+                        }
                       >
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                           <polyline points="7 10 12 15 17 10" />
                           <line x1="12" y1="15" x2="12" y2="3" />
                         </svg>
-                        {isDownloading ? '打包中...' : `下载离线HTML (${downloadQuotaState})`}
+                        {isDownloading
+                          ? '打包中...'
+                          : userRole === 'admin' || hasDownloaded
+                            ? '下载离线HTML (免费)'
+                            : `下载离线HTML (-${CREDIT_RULES.REPORT_DOWNLOAD_COST} Credits)`}
                       </button>
                       <button 
                         onClick={() => setIsFullscreen(false)}
@@ -1021,9 +1082,9 @@ export default function ReportDetailPage({
                     }}>
                       🔒
                     </div>
-                    <h3 style={{ margin: '0 0 10px 0', fontSize: '1.25rem', fontWeight: 600, letterSpacing: '-0.3px' }}>解锁研报阅读完整深度情报</h3>
+                    <h3 style={{ margin: '0 0 10px 0', fontSize: '1.25rem', fontWeight: 600, letterSpacing: '-0.3px' }}>登录即可免费阅读完整深度情报</h3>
                     <p style={{ fontSize: '0.86rem', color: 'var(--color-muted)', marginBottom: '24px', lineHeight: 1.6, fontWeight: 300 }}>
-                      此研报包含完整的高保真交互式图表、供应链穿透网络与供应商决策要点。您可以消耗 1 次免费额度直接解锁。
+                      全站深度研报登录后均可免费在线阅读。新用户注册即送 <b>{CREDIT_RULES.SIGNUP_BONUS} Credits</b>，可用于下载离线报告与解锁海外客户采购联系人。
                     </p>
                     <button 
                       onClick={handleUnlock}
@@ -1041,7 +1102,7 @@ export default function ReportDetailPage({
                         transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
                       }}
                     >
-                      {userId ? '立即解锁研报 (消耗 1 次额度)' : '请先登录后再解锁研报'}
+                      {userId ? '立即免费阅读全文' : '免费登录 / 注册阅读全文（注册送 500 Credits）'}
                     </button>
                   </div>
                 </div>
@@ -1167,14 +1228,39 @@ export default function ReportDetailPage({
         </div>
       )}
 
-      {/* 潜在采购联系人模态弹窗 */}
-      {showContactsModal && contactsData && (
+      {/* 潜在采购联系人与 UGC 补充模态弹窗 */}
+      {showContactsModal && (
         <ReportContactsModal
           isOpen={showContactsModal}
           onClose={() => setShowContactsModal(false)}
-          companyName={contactsData.companyName}
-          websiteDomain={contactsData.websiteDomain}
-          contacts={contactsData.contacts}
+          reportId={report.id}
+          companyName={contactsData?.companyName || report.title}
+          websiteDomain={contactsData?.websiteDomain || ''}
+          contacts={contactsData?.contacts || []}
+          totalCount={contactsData?.count || 0}
+          isUnlocked={contactsData?.isUnlocked ?? false}
+          unlockCost={contactsData?.unlockCost ?? CREDIT_RULES.CONTACT_UNLOCK_COST}
+          userId={userId}
+          userRole={userRole}
+          userCredits={creditsState}
+          initialTab={contactsModalInitialTab}
+          onRequireAuth={() => {
+            setShowContactsModal(false);
+            setShowAuthModal(true);
+          }}
+          onUnlocked={({ contacts: unlockedContacts, remainingCredits, count }) => {
+            setContactsData(prev => ({
+              companyName: prev?.companyName || report.title,
+              websiteDomain: prev?.websiteDomain || '',
+              contacts: unlockedContacts,
+              count,
+              isUnlocked: true,
+              unlockCost: prev?.unlockCost ?? CREDIT_RULES.CONTACT_UNLOCK_COST,
+            }));
+            if (typeof remainingCredits === 'number') {
+              setCreditsState(remainingCredits);
+            }
+          }}
         />
       )}
     </WatermarkContainer>
@@ -1191,6 +1277,7 @@ export const getServerSideProps: GetServerSideProps = async (context) => {
 
     const userId = auth.userId;
     const userRole = auth.userRole;
+    const credits = auth.credits;
     const freeQuota = auth.freeQuota;
     const downloadQuota = auth.downloadQuota || 0;
     const memberType = auth.memberType || 'free';
@@ -1394,9 +1481,11 @@ function extractPublicPreview(contentHtml: string | null) {
         siteUrl,
         userId: userId || '',
         userRole,
+        credits,
         freeQuota,
         downloadQuota,
         memberType,
+        initialHasDownloaded: Boolean((report as any)?.hasDownloaded),
         initialIsFavorite: isFavorite,
         initialNoteContent: noteContent,
         nickname

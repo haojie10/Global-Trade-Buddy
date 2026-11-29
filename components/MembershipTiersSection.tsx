@@ -9,6 +9,8 @@ interface MembershipTiersSectionProps {
   onCopy?: () => void;
   onSelectTier?: (tier: 'free' | 'pro' | 'enterprise') => void;
   onShowAuthModal?: () => void;
+  /** 是否展示方案对比卡片（免费版/专业版/企业版）；默认隐藏，仅保留专属邀请链接 */
+  showTierCards?: boolean;
 }
 
 export default function MembershipTiersSection({
@@ -18,7 +20,8 @@ export default function MembershipTiersSection({
   copied,
   onCopy,
   onSelectTier,
-  onShowAuthModal
+  onShowAuthModal,
+  showTierCards = false
 }: MembershipTiersSectionProps) {
   const isPro = memberType === 'pro';
   const sectionRef = useRef<HTMLElement>(null);
@@ -64,66 +67,70 @@ export default function MembershipTiersSection({
         .gtb-tiers .gtb-tier-pro::before { content:''; position:absolute; inset:-1px; border-radius:20px; padding:2px; background:linear-gradient(135deg,#ff8a50,#ff641e 50%,#c2410c); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; pointer-events:none; }
         @media (prefers-reduced-motion: reduce) { .gtb-tiers .gtb-reveal { transition: none; opacity: 1; transform: none; } }
       ` }} />
-      <div className="gtb-reveal" style={{ textAlign: 'center', marginBottom: '40px' }}>
-        <div style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '6px 18px',
-          borderRadius: '9999px',
-          background: 'rgba(255, 100, 30, 0.08)',
-          border: '1px solid rgba(255, 100, 30, 0.25)',
-          color: '#ff641e',
-          fontSize: '0.85rem',
-          fontWeight: 600,
-          marginBottom: '16px'
-        }}>
-          💎 开启知识之旅 · 推广期权益特惠与邀请互惠
-        </div>
-        <h2 style={{
-          fontSize: 'clamp(1.8rem, 4vw, 2.5rem)',
-          fontWeight: 700,
-          letterSpacing: '-0.5px',
-          marginBottom: '14px',
-          color: '#121212'
-        }}>
-          选择适合您出海业务的方案
-        </h2>
-        <p style={{
-          color: '#64748b',
-          fontSize: '1rem',
-          maxWidth: '650px',
-          margin: '0 auto 28px auto',
-          lineHeight: 1.6
-        }}>
-          从初探海外买家画像到深度穿透全球供应链拓扑网络，为您提供高确定性的海外大客户决策情报。
-        </p>
+      <div className="gtb-reveal" style={{ textAlign: 'center', marginBottom: showTierCards ? '40px' : '16px' }}>
+        {showTierCards && (
+          <>
+            <div style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 18px',
+              borderRadius: '9999px',
+              background: 'rgba(255, 100, 30, 0.08)',
+              border: '1px solid rgba(255, 100, 30, 0.25)',
+              color: '#ff641e',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              marginBottom: '16px'
+            }}>
+              💎 开启知识之旅 · 推广期权益特惠与邀请互惠
+            </div>
+            <h2 style={{
+              fontSize: 'clamp(1.8rem, 4vw, 2.5rem)',
+              fontWeight: 700,
+              letterSpacing: '-0.5px',
+              marginBottom: '14px',
+              color: '#121212'
+            }}>
+              选择适合您出海业务的方案
+            </h2>
+            <p style={{
+              color: '#64748b',
+              fontSize: '1rem',
+              maxWidth: '650px',
+              margin: '0 auto 28px auto',
+              lineHeight: 1.6
+            }}>
+              从初探海外买家画像到深度穿透全球供应链拓扑网络，为您提供高确定性的海外大客户决策情报。
+            </p>
+          </>
+        )}
 
-        {/* 专属邀请互惠条 (整合原 ActionPanel 邀请裂变功能) */}
+        {/* 专属邀请链接卡片 */}
         <div style={{
-          maxWidth: '680px',
+          maxWidth: '720px',
           margin: '0 auto',
           background: '#ffffff',
-          border: '1px solid rgba(255, 100, 30, 0.2)',
-          borderRadius: '16px',
-          padding: '16px 20px',
-          boxShadow: '0 4px 20px rgba(255, 100, 30, 0.05)',
+          border: '1px solid rgba(255, 100, 30, 0.22)',
+          borderRadius: '18px',
+          padding: '22px 26px',
+          boxShadow: '0 8px 30px rgba(255, 100, 30, 0.06)',
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '12px'
+          gap: '16px'
         }}>
           {userId ? (
             <>
-              <div style={{ textAlign: 'left', flex: '1 1 280px' }}>
-                <div style={{ fontSize: '0.88rem', fontWeight: 600, color: '#121212', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span>🎁 您的专属邀请链接</span>
-                  <span style={{ fontSize: '0.75rem', color: '#ff641e', background: 'rgba(255,100,30,0.1)', padding: '1px 6px', borderRadius: '4px' }}>
-                    双方各得 +3 次解锁
+              <div style={{ textAlign: 'left', flex: '1 1 300px' }}>
+                <div style={{ fontSize: '0.96rem', fontWeight: 600, color: '#121212', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>🎁 你的专属链接</span>
+                  <span style={{ fontSize: '0.78rem', color: '#ff641e', background: 'rgba(255,100,30,0.1)', padding: '2px 8px', borderRadius: '6px', fontWeight: 600 }}>
+                    每邀请 1 位好友，双方各得 +100 Credits
                   </span>
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', wordBreak: 'break-all' }}>
+                <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '6px', wordBreak: 'break-all' }}>
                   {typeof window !== 'undefined' ? `${window.location.origin}/?invite=${userId}` : ''}
                 </div>
               </div>
@@ -134,25 +141,25 @@ export default function MembershipTiersSection({
                   color: '#ffffff',
                   border: 'none',
                   borderRadius: '10px',
-                  padding: '8px 18px',
-                  fontSize: '0.84rem',
+                  padding: '10px 20px',
+                  fontSize: '0.88rem',
                   fontWeight: 600,
                   cursor: 'pointer',
                   boxShadow: '0 2px 8px rgba(255, 100, 30, 0.25)',
                   whiteSpace: 'nowrap'
                 }}
               >
-                {copied ? '✓ 已复制专属链接' : '复制邀请链接'}
+                {copied ? '✓ 已复制专属链接' : '复制专属链接'}
               </button>
             </>
           ) : (
             <>
-              <div style={{ textAlign: 'left', flex: '1 1 280px' }}>
-                <div style={{ fontSize: '0.88rem', fontWeight: 600, color: '#121212' }}>
-                  🎉 新用户注册即领 <span style={{ color: '#ff641e' }}>10 份研报解锁</span> + <span style={{ color: '#10b981' }}>5 份完整离线下载</span>
+              <div style={{ textAlign: 'left', flex: '1 1 300px' }}>
+                <div style={{ fontSize: '0.96rem', fontWeight: 600, color: '#121212' }}>
+                  🎁 登录后获取你的专属邀请链接 · 新用户注册即送 <span style={{ color: '#ff641e' }}>500 Credits</span>
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-                  邀请好友加入，双方均可额外再获赠 +3 次报告额度，永久有效
+                <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '6px' }}>
+                  全站报告登录即可免费在线阅读；邀请好友成功，双方各获赠 <b style={{ color: '#ff641e' }}>+100 Credits</b>，永久有效
                 </div>
               </div>
               <button
@@ -162,8 +169,8 @@ export default function MembershipTiersSection({
                   color: '#ffffff',
                   border: 'none',
                   borderRadius: '10px',
-                  padding: '8px 20px',
-                  fontSize: '0.86rem',
+                  padding: '10px 22px',
+                  fontSize: '0.88rem',
                   fontWeight: 600,
                   cursor: 'pointer',
                   boxShadow: '0 2px 8px rgba(255, 100, 30, 0.25)',
@@ -177,6 +184,7 @@ export default function MembershipTiersSection({
         </div>
       </div>
 
+      {showTierCards && (
       <div className="gtb-tier-grid" style={{
         display: 'grid',
         gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
@@ -484,6 +492,7 @@ export default function MembershipTiersSection({
           </div>
         </div>
       </div>
+      )}
 
       {/* 4. 温馨提示弹窗 (Pro 或 企业定制 预告与建议收集) */}
       {tipModalType && (

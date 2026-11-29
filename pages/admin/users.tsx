@@ -7,6 +7,9 @@ interface UserListItem {
   nickname: string | null;
   role: 'user' | 'admin';
   free_quota: number;
+  permanent_credits?: number;
+  subscription_credits?: number;
+  credits?: number;
   member_type: 'free' | 'pro' | 'enterprise';
   subscription_expires_at: string | null;
   status: 'active' | 'banned';
@@ -129,7 +132,7 @@ export default function AdminUsersPage() {
   // 打开编辑弹窗
   const handleOpenEdit = async (user: UserListItem) => {
     setEditingUser(user);
-    setEditFreeQuota(user.free_quota ?? 0);
+    setEditFreeQuota(user.permanent_credits ?? user.credits ?? user.free_quota ?? 0);
     setEditMemberType(user.member_type || 'free');
     setEditExpiresAt(user.subscription_expires_at ? user.subscription_expires_at.slice(0, 16) : '');
     setEditRole(user.role || 'user');
@@ -177,7 +180,7 @@ export default function AdminUsersPage() {
     try {
       const payload: any = {
         userId: editingUser.id,
-        freeQuota: editFreeQuota,
+        permanentCredits: editFreeQuota,
         memberType: editMemberType,
         subscriptionExpiresAt: editExpiresAt ? new Date(editExpiresAt).toISOString() : null,
         role: editRole,
@@ -417,8 +420,8 @@ export default function AdminUsersPage() {
                         </td>
 
                         <td>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 600, color: user.free_quota > 0 ? 'var(--admin-success)' : 'var(--admin-error)' }}>
-                            <span>⚡</span> {user.free_quota} 次
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 600, color: (user.credits ?? user.permanent_credits ?? 0) > 0 ? 'var(--admin-success)' : 'var(--admin-error)' }}>
+                            <span>⚡</span> {user.credits ?? user.permanent_credits ?? 0} Credits
                           </div>
                         </td>
 
@@ -638,7 +641,7 @@ export default function AdminUsersPage() {
                   {/* 1. 额度管理 */}
                   <div style={{ background: 'rgba(255,255,255,0.02)', padding: '16px', borderRadius: '8px', border: '1px solid var(--admin-border)' }}>
                     <label className="admin-label" style={{ fontWeight: 600, color: 'var(--admin-accent-light)' }}>
-                      ⚡ 报告解锁额度 (Free Quota)
+                      ⚡ 统一 Credits 余额 (Permanent Credits)
                     </label>
                     <div style={{ display: 'flex', gap: '12px', alignItems: 'center', marginBottom: '10px' }}>
                       <input
@@ -647,9 +650,9 @@ export default function AdminUsersPage() {
                         value={editFreeQuota}
                         onChange={(e) => setEditFreeQuota(parseInt(e.target.value, 10) || 0)}
                         className="admin-input"
-                        style={{ width: '120px', fontSize: '1rem', fontWeight: 600 }}
+                        style={{ width: '140px', fontSize: '1rem', fontWeight: 600 }}
                       />
-                      <span style={{ fontSize: '0.85rem', color: 'var(--admin-text-secondary)' }}>点 / 次</span>
+                      <span style={{ fontSize: '0.85rem', color: 'var(--admin-text-secondary)' }}>Credits</span>
                     </div>
                     {/* 快捷增减按钮 */}
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>

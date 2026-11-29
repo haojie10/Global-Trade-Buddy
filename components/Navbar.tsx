@@ -8,6 +8,7 @@ import PromotionalBanner from './PromotionalBanner';
 interface NavbarProps {
   userId?: string | null;
   userRole?: string;
+  credits?: number;
   quota?: number;
   downloadQuota?: number;
   memberType?: string;
@@ -23,6 +24,7 @@ interface NavbarProps {
 export default function Navbar({
   userId,
   userRole,
+  credits,
   quota,
   downloadQuota = 0,
   memberType = 'free',
@@ -32,8 +34,9 @@ export default function Navbar({
   onShowUploadModal,
   dark = false,
   alwaysTransparent = false,
-  hidePromotionalBanner = false
+  hidePromotionalBanner = true
 }: NavbarProps) {
+  const displayCredits = credits ?? quota ?? 0;
   const [isScrolled, setIsScrolled] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
@@ -181,23 +184,24 @@ export default function Navbar({
             {userId ? (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {memberType === 'pro' && (
-                    <span style={{
-                      background: 'linear-gradient(135deg, #ff641e, #ea580c)',
-                      color: '#ffffff',
-                      fontSize: '0.72rem',
-                      fontWeight: 700,
-                      padding: '2px 7px',
-                      borderRadius: '5px',
-                      letterSpacing: '0.5px'
-                    }}>
-                      👑 PRO
-                    </span>
-                  )}
-                  <span style={{ color: 'var(--color-text)', fontWeight: 400, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span>⚡ <b style={{ color: 'var(--color-accent)', fontWeight: 600 }}>{quota ?? 0}</b> 次</span>
-                    <span style={{ opacity: 0.35 }}>|</span>
-                    <span>📥 <b style={{ color: '#10b981', fontWeight: 600 }}>{downloadQuota ?? 0}</b> 份</span>
+                  <span
+                    title="统一 Credits 余额：在线阅读报告免费，下载离线报告 10 Credits，解锁客户联系人 5 Credits"
+                    style={{
+                      color: 'var(--color-text)',
+                      fontWeight: 500,
+                      fontSize: '0.9rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 12px',
+                      borderRadius: '9999px',
+                      background: 'rgba(255, 100, 30, 0.08)',
+                      border: '1px solid rgba(255, 100, 30, 0.22)',
+                    }}
+                  >
+                    <span>⚡</span>
+                    <b style={{ color: 'var(--color-accent)', fontWeight: 700 }}>{displayCredits}</b>
+                    <span style={{ fontSize: '0.8rem', opacity: 0.78 }}>Credits</span>
                   </span>
                 </div>
 
@@ -364,7 +368,7 @@ export default function Navbar({
                   onMouseOver={(e) => (e.currentTarget.style.background = 'rgba(255, 100, 30, 0.22)')}
                   onMouseOut={(e) => (e.currentTarget.style.background = 'rgba(255, 100, 30, 0.12)')}
                 >
-                  <span>🎁 注册立送 10解锁+5下载</span>
+                  <span>🎁 注册立送 500 Credits</span>
                 </div>
 
                 <div className="nav-user-dropdown-container">
@@ -508,7 +512,7 @@ export default function Navbar({
           {userId ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div style={{ color: 'var(--color-text)', fontSize: '1.1rem' }}>
-                额度: <b style={{ color: 'var(--color-accent)' }}>{quota}</b> 次
+                ⚡ 剩余点数: <b style={{ color: 'var(--color-accent)' }}>{displayCredits}</b> Credits
               </div>
               <div style={{ color: 'var(--color-text)', fontSize: '1.1rem', fontWeight: 500 }}>
                 昵称: {nickname || userId.substring(0, 8)}

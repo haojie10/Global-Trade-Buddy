@@ -82,7 +82,11 @@ async function usersHandler(req: NextApiRequest, res: NextApiResponse, dbClient:
        WHERE invited_by IS NOT NULL
        GROUP BY invited_by
      )
-     SELECT u.id, u.email, u.nickname, u.role, u.free_quota, u.member_type,
+     SELECT u.id, u.email, u.nickname, u.role, u.free_quota,
+            COALESCE(u.permanent_credits, 0)::int AS permanent_credits,
+            COALESCE(u.subscription_credits, 0)::int AS subscription_credits,
+            (COALESCE(u.permanent_credits, 0) + COALESCE(u.subscription_credits, 0))::int AS credits,
+            u.member_type,
             u.subscription_expires_at, COALESCE(u.status, 'active') as status,
             u.created_at, la.last_seen,
             COALESCE(un.unlock_count, 0) as unlock_count,

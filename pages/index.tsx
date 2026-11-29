@@ -77,8 +77,8 @@ export default function HomePage({
         .then(res => res.json())
         .then(data => {
           if (data.success) {
-            alert('恭喜！接受邀请注册成功，你与邀请人均已获赠 3 次报告解锁额度！');
-            setQuota(prev => prev + 3);
+            alert('恭喜！接受邀请注册成功，你与邀请人均已获赠 +100 Credits！');
+            setQuota(prev => prev + 100);
           }
           localStorage.removeItem('gtb_referrer_id');
         })
@@ -464,7 +464,7 @@ export default function HomePage({
           { step: 1, title: '360° 全景视野' },
           { step: 2, title: '三大核心能力' },
           { step: 3, title: '专属商业知识库' },
-          { step: 4, title: '开启之旅与会员方案' }
+          { step: 4, title: '邀请好友与开启之旅' }
         ].map(({ step, title }) => (
           <button
             key={step}
@@ -674,6 +674,7 @@ export default function HomePage({
           copied={copied}
           onCopy={handleCopyInvite}
           onShowAuthModal={() => setShowAuthModal(true)}
+          showTierCards={false}
         />
         <Footer />
       </div>
