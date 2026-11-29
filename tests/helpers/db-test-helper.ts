@@ -89,7 +89,7 @@ export async function cleanDatabase(client: any) {
     );
   `, [resolvedSchema]);
 
-  if (!creditTableCheck.rows[0].exists) {
+  if (!creditTableCheck.rows[0]?.exists) {
     const creditMigrationPath = path.join(
       process.cwd(),
       'supabase',

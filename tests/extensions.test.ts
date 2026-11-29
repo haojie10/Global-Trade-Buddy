@@ -81,17 +81,16 @@ describe('Extensions Modules API Test', () => {
   });
 
   // 邀请裂变测试
-  it('should successfully bind invited relation and award extra quota', async () => {
-    // 邀请新用户
+  it('should successfully bind invited relation and award +100 Credits to both users', async () => {
     const inviteRes = await processInvitation(referrerUserId, testUserId, dbClient);
     expect(inviteRes.success).toBe(true);
 
-    // 校验双方的额度都从 3 增至了 4
-    const refUserQuery = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [referrerUserId]);
-    const testUserQuery = await dbClient.query('SELECT free_quota FROM users WHERE id = $1', [testUserId]);
+    // 校验双方的永久 Credits 均增加 100（默认 500 -> 600）
+    const refUserQuery = await dbClient.query('SELECT permanent_credits FROM users WHERE id = $1', [referrerUserId]);
+    const testUserQuery = await dbClient.query('SELECT permanent_credits FROM users WHERE id = $1', [testUserId]);
 
-    expect(refUserQuery.rows[0].free_quota).toBe(4);
-    expect(testUserQuery.rows[0].free_quota).toBe(4);
+    expect(refUserQuery.rows[0].permanent_credits).toBe(600);
+    expect(testUserQuery.rows[0].permanent_credits).toBe(600);
   });
 
   // pg_trgm 数据库扩展测试

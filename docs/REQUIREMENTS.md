@@ -9,30 +9,35 @@
 
 | 模块 | 核心功能点 | 当前状态 | 关联文件 / 说明 |
 | :--- | :--- | :---: | :--- |
-| **会员与权益** | 统一 Credit 代币模型 (五档会员 + 按需包 + 行为众包) | `[已确认设计]` | 详见第二节，准备重构数据库与鉴权 |
-| **会员与权益** | 离线 HTML 完整报告下载与额度扣减 (需先解锁) | `[已上线]` | `pages/api/user/report-download.ts` (待适配统一 Credit) |
-| **会员与权益** | 推广期邀请好友裂变奖励 (+30 Credits / +100 Credits) | `[已上线]` | `pages/api/user/invite.ts` (待适配统一 Credit) |
-| **会员与权益** | 采购联系人众包共享换 Credit 计划 (UGC Contribution) | `[待开发]` | 自动 SMTP 验真入库 + 奖励发点 |
+| **会员与权益** | 统一 Credit 代币引擎 (双池点数 + 流水审计 + 注册 500 点) | `[已上线]` | `lib/credit-service.ts`, `supabase/migrations/20261129000000_unified_credit_system.sql` |
+| **会员与权益** | 登录免费在线阅读全站报告 + 离线 HTML 下载扣 10 点 (复下免费) | `[已上线]` | `pages/reports/[id].tsx`, `pages/api/user/report-download.ts` |
+| **会员与权益** | 客户联系人打包解锁扣 5 点 (复看免费，未解锁严格脱敏) | `[已上线]` | `pages/api/reports/[id]/contacts.ts`, `pages/api/reports/[id]/unlock-contacts.ts` |
+| **会员与权益** | 邀请好友双方各获赠 +100 Credits | `[已上线]` | `pages/api/user/invite.ts`, `components/MembershipTiersSection.tsx` |
+| **会员与权益** | 采购联系人 UGC 众包共享 + 后台管理员审核奖励 +10 Credits (无限累计) | `[已上线]` | `pages/api/contacts/contribute.ts`, `pages/api/admin/contacts/review.ts`, `pages/admin/contacts/index.tsx` |
+| **会员与权益** | 会员方案分层展示与商业化收费入口 (暂隐藏前端卡片，保留扩展开关) | `[待开启]` | `Navbar.tsx` (`hidePromotionalBanner`), `MembershipTiersSection.tsx` (`showTierCards`) |
 | **商业化支付** | 支付渠道选型 (蓝兔支付 ltzf.cn / 聚合易支付) | `[已确认]` | 详见 ADR-001，支持个人微信/支付宝扫码 |
 | **商业化支付** | 数据库订单表 (`orders`) & 回调日志表 (`payment_webhooks_log`) | `[待开发]` | 准备编写 SQL Migration |
 | **商业化支付** | 统一下单 API (`/api/payment/create-order`) | `[待开发]` | 支持按需点数包、月付、年付下单 |
 | **商业化支付** | 异步回调 Webhook (`/api/payment/webhook`) | `[待开发]` | 验签、幂等性发放点数与升级会员 |
 | **商业化支付** | 前端收银台 (Modal / 扫码支付弹窗) | `[待开发]` | 轮询订单支付状态 |
-| **行业情报/研报** | 在线研报解锁 (10 点)、收藏前校验、笔记沉淀 | `[已上线]` | `pages/reports/[id].tsx` |
-| **拓扑图谱** | 3 级企业/行业关系图谱自由穿透 (Pro/Enterprise 特权) | `[已上线]` | 研报详情与关系图谱组件 |
+| **行业百科 (Wiki)** | 公开 SSR 行业百科大厅、流通图谱、价格瀑布与 GEO (`/llms.txt`, `.md`) | `[已上线]` | `pages/wiki/`, `pages/api/llms.ts`, `pages/admin/wiki.tsx` |
+| **拓扑图谱** | 3 级企业/行业关系图谱自由穿透 | `[已上线]` | 研报详情与关系图谱组件 |
 
 ---
 
 ## 二、 💡 核心业务规则共识 (Business Rules Consensus)
 
-### 1. 统一 Credit 消费定价标准 (Consumption Rules)
+### 1. 统一 Credit 收支定价标准 (2026-11-29 最新共识，已上线)
 
-| 消费行为 | 消耗 Credits | 规则与前置条件 |
+| 行为类型 | Credits 变动 | 规则与前置条件 |
 | :--- | :---: | :--- |
-| **在线解锁深度研报 / 企业洞察** | **10** | 一次解锁，该账号终身免点重复在线查阅 |
-| **导出 HTML 离线完整独立研报** | **5** | **必须先解锁该研报**（即未解锁报告直接下载共计 10+5=15 点） |
-| **查看 / 验证 1 位真实采购决策人联系方式** | **5** | 查看海外买手邮箱/电话，并支持在线 SMTP 真实性核验 |
-| **AI 研报智能总结 / 跨行业问答 (未来规划)** | **2** | 每次调用大模型针对研报进行深度 Q&A |
+| **新用户注册** | **+500** | 自动入账 `permanent_credits`（存量老用户按 `MAX(500, download_quota×10 + free_quota×5)` 兜底迁移） |
+| **邀请好友注册成功** | **双方各 +100** | 通过专属邀请链接注册绑定后，邀请人与被邀请人各获赠 +100 Credits |
+| **在线阅读深度研报 / 企业洞察** | **0 (免费)** | 登录账号即可免费在线阅读全站所有报告、收藏入图谱及保存笔记；未登录仅看摘要并引导登录 |
+| **导出 HTML 离线完整独立研报** | **-10** | 按 `(user_id, report_id)` 首次下载扣 10 Credits，同账号后续重复下载同一报告免费 |
+| **解锁单个客户采购决策人联系方式** | **-5** | 按 `(user_id, report_id)` 首次打包解锁该客户名下全部联系人扣 5 Credits，之后永久免费复看；未解锁前接口严格不返回邮箱/电话明文 |
+| **UGC 补充客户采购联系人** | **+10 / 条** | 姓名与企业官方邮箱必填（强拦截公共免费邮箱），电话/WhatsApp/微信/LinkedIn 选填；待管理员后台审核通过后自动写入 `crm_contacts` 并发放 +10 Credits，**可不断累计** |
+| **AI 研报智能总结 / 跨行业问答 (未来规划)** | **-2** | 每次调用大模型针对研报进行深度 Q&A |
 
 ---
 

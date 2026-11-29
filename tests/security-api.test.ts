@@ -99,22 +99,22 @@ describe('Obsidian Graph & Safety API Test', () => {
     await dbClient.end();
   });
 
-  it('should restrict un-unlocked report content and only return summary', async () => {
-    // 模拟用户 A 访问未解锁的 Report 1
-    const res = await getReportDetail(userIdA, reportId1, dbClient);
+  it('should restrict unauthenticated report access (empty userId) and only return summary', async () => {
+    // 模拟未登录访客（userId 为空）访问 Report 1
+    const res = await getReportDetail('', reportId1, dbClient);
     expect(res.isUnlocked).toBe(false);
     expect(res.title).toBe('A公司铝合金轮毂报告');
     expect(res.summary).toBe('A公司摘要');
-    expect(res.content_html).toBeNull(); // 全文被拦截，不返回！
+    expect(res.content_html).toBeNull();
   });
 
-  it('should allow unlocked report to fetch full html content', async () => {
-    // 模拟用户 B 访问已解锁的 Report 1
-    const res = await getReportDetail(userIdB, reportId1, dbClient);
+  it('should allow authenticated user to read full html content for free', async () => {
+    // 登录用户均可免费在线阅读全文
+    const res = await getReportDetail(userIdA, reportId1, dbClient);
     expect(res.isUnlocked).toBe(true);
     expect(res.title).toBe('A公司铝合金轮毂报告');
     expect(res.summary).toBe('A公司摘要');
-    expect(res.content_html).toBe('A公司机密全文'); // 成功返回全文！
+    expect(res.content_html).toContain('A公司机密全文');
   });
 
   it('should query personal graph and only contain relationships of unlocked reports', async () => {

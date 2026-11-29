@@ -20,12 +20,14 @@ export async function getReportDetail(userId: string, reportId: string, dbClient
   // 2. 登录用户即可免费在线阅读所有报告
   const isUnlocked = Boolean(userId);
 
-  // 查询收藏状态、已下载状态与联系人解锁状态
-  const [favRes, downloadRes, contactUnlockRes] = await Promise.all([
-    dbClient.query('SELECT id FROM favorites WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
-    dbClient.query('SELECT id FROM report_downloads WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
-    dbClient.query('SELECT id FROM report_contact_unlocks WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
-  ]);
+  // 查询收藏状态、已下载状态与联系人解锁状态（仅在已登录时查询，避免空 UUID 报错）
+  const [favRes, downloadRes, contactUnlockRes] = userId
+    ? await Promise.all([
+        dbClient.query('SELECT id FROM favorites WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
+        dbClient.query('SELECT id FROM report_downloads WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
+        dbClient.query('SELECT id FROM report_contact_unlocks WHERE user_id = $1 AND report_id = $2', [userId, reportId]),
+      ])
+    : [{ rows: [] }, { rows: [] }, { rows: [] }];
 
   return {
     id: report.id,
