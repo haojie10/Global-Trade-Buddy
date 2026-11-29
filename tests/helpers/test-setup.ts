@@ -46,6 +46,11 @@ export async function setup() {
 
     // Drop existing tables in test database to ensure clean schema setup
     const tablesToDrop = [
+      'crm_contact_contributions',
+      'report_contact_unlocks',
+      'report_downloads',
+      'credit_transactions',
+      'crm_contacts',
       'custom_report_requests',
       'email_verifications',
       'notes',

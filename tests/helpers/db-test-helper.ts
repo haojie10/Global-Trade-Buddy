@@ -81,7 +81,33 @@ export async function cleanDatabase(client: any) {
     }
   }
 
+  // 补充检测统一 Credit 体系表是否存在，确保已有测试 schema 自动增量建表
+  const creditTableCheck = await client.query(`
+    SELECT EXISTS (
+      SELECT FROM information_schema.tables 
+      WHERE table_schema = $1 AND table_name = 'credit_transactions'
+    );
+  `, [resolvedSchema]);
+
+  if (!creditTableCheck.rows[0].exists) {
+    const creditMigrationPath = path.join(
+      process.cwd(),
+      'supabase',
+      'migrations',
+      '20261129000000_unified_credit_system.sql'
+    );
+    if (fs.existsSync(creditMigrationPath)) {
+      const creditSql = fs.readFileSync(creditMigrationPath, 'utf8');
+      await client.query(creditSql);
+    }
+  }
+
   // 4. 重置/清空测试数据，隔离测试不影响 public 生产主表
+  await client.query('DELETE FROM crm_contact_contributions');
+  await client.query('DELETE FROM report_contact_unlocks');
+  await client.query('DELETE FROM report_downloads');
+  await client.query('DELETE FROM credit_transactions');
+  await client.query('DELETE FROM crm_contacts');
   await client.query('DELETE FROM email_verifications');
   await client.query('DELETE FROM page_views');
   await client.query('DELETE FROM search_logs');
@@ -190,6 +216,8 @@ export async function createTestUser(
     role?: string;
     freeQuota?: number;
     downloadQuota?: number;
+    permanentCredits?: number;
+    subscriptionCredits?: number;
     memberType?: string;
     password?: string;
     nickname?: string;
@@ -199,6 +227,8 @@ export async function createTestUser(
   const role = options.role || 'user';
   const freeQuota = options.freeQuota !== undefined ? options.freeQuota : 10;
   const downloadQuota = options.downloadQuota !== undefined ? options.downloadQuota : 5;
+  const permanentCredits = options.permanentCredits !== undefined ? options.permanentCredits : 500;
+  const subscriptionCredits = options.subscriptionCredits !== undefined ? options.subscriptionCredits : 0;
   const memberType = options.memberType || 'free';
   const phone = options.phoneNumber || null;
   const password = options.password || null;
@@ -206,19 +236,19 @@ export async function createTestUser(
 
   if (options.id) {
     const query = `
-      INSERT INTO users (id, phone_number, email, role, free_quota, download_quota, member_type, password, nickname)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-      RETURNING id, phone_number, email, role, free_quota, download_quota, member_type, nickname
+      INSERT INTO users (id, phone_number, email, role, free_quota, download_quota, permanent_credits, subscription_credits, member_type, password, nickname)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      RETURNING id, phone_number, email, role, free_quota, download_quota, permanent_credits, subscription_credits, member_type, nickname
     `;
-    const res = await client.query(query, [options.id, phone, email, role, freeQuota, downloadQuota, memberType, password, nickname]);
+    const res = await client.query(query, [options.id, phone, email, role, freeQuota, downloadQuota, permanentCredits, subscriptionCredits, memberType, password, nickname]);
     return res.rows[0];
   } else {
     const query = `
-      INSERT INTO users (phone_number, email, role, free_quota, download_quota, member_type, password, nickname)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      RETURNING id, phone_number, email, role, free_quota, download_quota, member_type, nickname
+      INSERT INTO users (phone_number, email, role, free_quota, download_quota, permanent_credits, subscription_credits, member_type, password, nickname)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      RETURNING id, phone_number, email, role, free_quota, download_quota, permanent_credits, subscription_credits, member_type, nickname
     `;
-    const res = await client.query(query, [phone, email, role, freeQuota, downloadQuota, memberType, password, nickname]);
+    const res = await client.query(query, [phone, email, role, freeQuota, downloadQuota, permanentCredits, subscriptionCredits, memberType, password, nickname]);
     return res.rows[0];
   }
 }
