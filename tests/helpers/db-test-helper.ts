@@ -2,6 +2,7 @@ import { Client } from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { encodeSession } from '../../lib/auth';
+import { resolveTestSchema, deleteFromTestTables } from './test-schema-guard';
 
 export function createTestClient(): Client {
   return new Client({
@@ -12,24 +13,15 @@ export function createTestClient(): Client {
 
 export async function cleanDatabase(client: any) {
   const connectionString = process.env.TEST_DATABASE_URL || '';
-  let targetSchema = '';
-  const urlMatch = connectionString.match(/search_path%3D([a-zA-Z0-9_]+)/i) || connectionString.match(/search_path=([a-zA-Z0-9_]+)/i);
-  if (urlMatch && urlMatch[1]) {
-    targetSchema = urlMatch[1];
-  } else {
-    const searchPathRes = await client.query('SHOW search_path');
-    const currentPath = searchPathRes.rows[0].search_path;
-    targetSchema = currentPath.split(',')[0].trim().replace(/"/g, '');
-  }
+  // 安全护栏：只允许名称含 test 的隔离 schema，绝不清理 public
+  const targetSchema = await resolveTestSchema(client, connectionString);
 
-  // 2. 如果指定了特定的隔离 schema 且不是默认的 public/user，自动建立该隔离命名空间
-  if (targetSchema && targetSchema !== 'public' && targetSchema !== '"$user"' && targetSchema !== '$user') {
-    await client.query(`CREATE SCHEMA IF NOT EXISTS ${targetSchema}`);
-    await client.query(`SET search_path TO ${targetSchema}, public`);
-  }
+  // 2. 建立并切换到隔离命名空间
+  await client.query(`CREATE SCHEMA IF NOT EXISTS ${targetSchema}`);
+  await client.query(`SET search_path TO ${targetSchema}, public`);
 
   // 3. 检测该命名空间内是否已有基本表（如 reports），若无则说明是首次使用，自动扫描 migrations 建表
-  const resolvedSchema = targetSchema && targetSchema !== '"$user"' ? targetSchema : 'public';
+  const resolvedSchema = targetSchema;
   const tableCheck = await client.query(`
     SELECT EXISTS (
       SELECT FROM information_schema.tables 
@@ -102,27 +94,29 @@ export async function cleanDatabase(client: any) {
     }
   }
 
-  // 4. 重置/清空测试数据，隔离测试不影响 public 生产主表
-  await client.query('DELETE FROM crm_contact_contributions');
-  await client.query('DELETE FROM report_contact_unlocks');
-  await client.query('DELETE FROM report_downloads');
-  await client.query('DELETE FROM credit_transactions');
-  await client.query('DELETE FROM crm_contacts');
-  await client.query('DELETE FROM email_verifications');
-  await client.query('DELETE FROM page_views');
-  await client.query('DELETE FROM search_logs');
-  await client.query('DELETE FROM daily_stats_summary');
-  await client.query('DELETE FROM notes');
-  await client.query('DELETE FROM favorites');
-  await client.query('DELETE FROM unlocks');
-  await client.query('DELETE FROM relations');
-  await client.query('DELETE FROM report_entities');
-  await client.query('DELETE FROM entity_aliases');
-  await client.query('DELETE FROM entity_relations');
-  await client.query('DELETE FROM entities');
-  await client.query('DELETE FROM wiki_entries');
-  await client.query('DELETE FROM reports');
-  await client.query('DELETE FROM users');
+  // 4. 重置/清空测试数据（schema 限定名，测试 schema 中不存在的表直接跳过，绝不回落到 public）
+  await deleteFromTestTables(client, targetSchema, [
+    'crm_contact_contributions',
+    'report_contact_unlocks',
+    'report_downloads',
+    'credit_transactions',
+    'crm_contacts',
+    'email_verifications',
+    'page_views',
+    'search_logs',
+    'daily_stats_summary',
+    'notes',
+    'favorites',
+    'unlocks',
+    'relations',
+    'report_entities',
+    'entity_aliases',
+    'entity_relations',
+    'entities',
+    'wiki_entries',
+    'reports',
+    'users',
+  ]);
 
   // 重新插入基础冷启动实体与别名的种子数据以保证静态数据对测试用例可用
   await client.query(`

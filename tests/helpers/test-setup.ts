@@ -1,6 +1,7 @@
 import { Client } from 'pg';
 import fs from 'fs';
 import path from 'path';
+import { resolveTestSchema, dropTestTables } from './test-schema-guard';
 
 export async function setup() {
   const connectionString = process.env.TEST_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/postgres_test';
@@ -25,26 +26,15 @@ export async function setup() {
 
   try {
     console.log('Initializing test database schema...');
-    
-    let targetSchema = '';
-    const urlMatch = connectionString.match(/search_path%3D([a-zA-Z0-9_]+)/i) || connectionString.match(/search_path=([a-zA-Z0-9_]+)/i);
-    if (urlMatch && urlMatch[1]) {
-      targetSchema = urlMatch[1];
-    } else {
-      const searchPathRes = await client.query('SHOW search_path');
-      const currentPath = searchPathRes.rows[0].search_path;
-      targetSchema = currentPath.split(',')[0].trim().replace(/"/g, '');
-    }
 
-    // 强熔断安全拦截：为了保障用户生产数据安全，严禁直接在 public 空间上运行 DROP 和重建逻辑！
-    if (!targetSchema || targetSchema === 'public' || targetSchema === '$user' || !targetSchema.includes('test')) {
-      throw new Error('【数据安全强拦截】检测到集成测试正试图直接指向生产主空间(public)！为了保障你的真实账号和业务数据不被重置清空，系统已自动拦截测试。请确保你的 .env 里的 TEST_DATABASE_URL 后方附加了 ?options=-csearch_path%3Dtest_schema 参数！');
-    }
+    // 安全护栏：只允许名称含 test 的隔离 schema，否则抛出「数据安全强拦截」
+    const targetSchema = await resolveTestSchema(client, connectionString);
 
     await client.query(`CREATE SCHEMA IF NOT EXISTS ${targetSchema}`);
     await client.query(`SET search_path TO ${targetSchema}, public`);
 
     // Drop existing tables in test database to ensure clean schema setup
+    // 必须使用 schema 限定名：否则测试 schema 缺表时会命中 public 生产表
     const tablesToDrop = [
       'crm_contact_contributions',
       'report_contact_unlocks',
@@ -65,9 +55,7 @@ export async function setup() {
       'report_entities',
       'entity_relations'
     ];
-    for (const tbl of tablesToDrop) {
-      await client.query(`DROP TABLE IF EXISTS ${tbl} CASCADE;`);
-    }
+    await dropTestTables(client, targetSchema, tablesToDrop);
 
     // Get all migration files, sort them by name, and apply in sequence
     const migrationsDir = path.join(process.cwd(), 'supabase/migrations');
