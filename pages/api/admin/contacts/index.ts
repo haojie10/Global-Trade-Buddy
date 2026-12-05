@@ -2,15 +2,23 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../../lib/api-handler';
 import { requireAdmin } from '../../../../lib/auth';
-import { cleanCompanyNameForLookup, extractRootDomain } from '../../../../lib/crm-service';
+import pool from '../../../../lib/db';
+import {
+  getAdminContactsCaches,
+  matchReportsForContact,
+  ReportMaps,
+  ContactStats,
+} from '../../../../lib/admin-contacts-cache';
 
 /**
  * GET /api/admin/contacts
- * 
- * 极速高性能买手联系人后台 API (< 50ms 响应)
- * 引用判定与前台报告页 (crm-service.ts) 逻辑 100% 保持严格对称一致:
+ *
+ * 引用判定与前台报告页 (crm-service.ts) 逻辑保持一致:
  *   优先级 1: 报告企业官网顶级域名 == 买手 website_domain
  *   优先级 2: 报告纯净公司名称 == 买手 clean_company_name
+ *
+ * 性能：报告引用映射与全局统计走进程内缓存（lib/admin-contacts-cache.ts），
+ * 传 ?refresh=1 可强制刷新。
  */
 async function contactsHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   const session = requireAdmin(req);
@@ -31,55 +39,19 @@ async function contactsHandler(req: NextApiRequest, res: NextApiResponse, dbClie
   const refStatus = (req.query.refStatus as string || 'all').trim();
   const verifyStatus = (req.query.verifyStatus as string || 'all').trim();
 
-  // 1. 一次性从 reports 表拉取元数据 (仅 2000 多条，单次轻量读取仅需 ~8ms)
-  // 并按前台报告完全相同的提取规则构建 Domain Map 与 Clean Name Map
-  const activeReportDomainsSet = new Set<string>();
-  const activeReportNamesSet = new Set<string>();
-  const reportsByDomain: Record<string, { id: string; title: string; category: string; market_region: string }[]> = {};
-  const reportsByName: Record<string, { id: string; title: string; category: string; market_region: string }[]> = {};
+  const forceRefresh = req.query.refresh === '1';
+  const caches = getAdminContactsCaches(pool);
 
+  // 1. 报告引用映射（缓存）。后台刷新会超出本次请求生命周期，因此使用 pool 而非 dbClient。
+  let reportMaps: ReportMaps = { byDomain: {}, byName: {}, domains: [], names: [] };
   try {
-    const repRes = await dbClient.query(`
-      SELECT r.id, r.title, r.category, r.market_region,
-             e.canonical_name,
-             SUBSTRING(r.content_html FROM 'company_website["''][^>]*?content=["'']([^"'']+)["'']') AS meta_site,
-             SUBSTRING(r.content_html FROM 'company_name["''][^>]*?content=["'']([^"'']+)["'']') AS meta_comp
-      FROM reports r
-      LEFT JOIN entities e ON r.primary_entity_id = e.id
-      WHERE r.content_html IS NOT NULL
-    `);
-
-    for (const r of repRes.rows) {
-      const repItem = {
-        id: r.id,
-        title: r.title,
-        category: r.category,
-        market_region: r.market_region,
-      };
-
-      // 提取域名 (与 crm-service.ts 保持 100% 对齐)
-      const domain = extractRootDomain(r.meta_site || '');
-      if (domain) {
-        activeReportDomainsSet.add(domain);
-        if (!reportsByDomain[domain]) reportsByDomain[domain] = [];
-        if (reportsByDomain[domain].length < 3) reportsByDomain[domain].push(repItem);
-      }
-
-      // 提取纯净公司名 (与 crm-service.ts 保持 100% 对齐)
-      const rawComp = r.meta_comp || r.canonical_name || (r.title ? r.title.split(/ - | 360°/)[0].trim() : '');
-      const cleanName = cleanCompanyNameForLookup(rawComp);
-      if (cleanName && cleanName.length >= 3) {
-        activeReportNamesSet.add(cleanName);
-        if (!reportsByName[cleanName]) reportsByName[cleanName] = [];
-        if (reportsByName[cleanName].length < 3) reportsByName[cleanName].push(repItem);
-      }
-    }
+    reportMaps = await caches.reportMaps.get({ force: forceRefresh });
   } catch (err) {
     console.warn('[Admin Contacts] 读取报告元数据异常:', err);
   }
 
-  const activeReportDomains = Array.from(activeReportDomainsSet);
-  const activeReportNames = Array.from(activeReportNamesSet);
+  const activeReportDomains = reportMaps.domains;
+  const activeReportNames = reportMaps.names;
 
   // 2. 构建动态 WHERE 条件
   const whereClauses: string[] = [];
@@ -176,22 +148,8 @@ async function contactsHandler(req: NextApiRequest, res: NextApiResponse, dbClie
     const countRes = await dbClient.query(countSql, queryParams);
     const total = countRes.rows[0]?.total || 0;
 
-    // 4. 全局概览数据（极速轻量统计）
-    const statsSql = `
-      SELECT 
-        COUNT(*)::int AS total_contacts,
-        COUNT(DISTINCT website_domain)::int AS total_domains,
-        COUNT(CASE WHEN verify_status = 'valid' THEN 1 END)::int AS valid_contacts,
-        COUNT(CASE WHEN verify_status = 'unverified' THEN 1 END)::int AS unverified_contacts
-      FROM crm_contacts;
-    `;
-    const statsRes = await dbClient.query(statsSql);
-    const globalStats = statsRes.rows[0] || {
-      total_contacts: 0,
-      total_domains: 0,
-      valid_contacts: 0,
-      unverified_contacts: 0,
-    };
+    // 4. 全局概览数据（缓存 5 分钟，与筛选条件无关）
+    const globalStats: ContactStats = await caches.stats.get({ force: forceRefresh });
 
     // 5. 分页查询单页 20 条数据 (耗时 < 5ms)
     const listSql = `
@@ -233,17 +191,9 @@ async function contactsHandler(req: NextApiRequest, res: NextApiResponse, dbClie
     queryParams.push(pageSize, offset);
     const listRes = await dbClient.query(listSql, queryParams);
 
-    // 6. 在 Node 内存中毫秒级组装报告匹配情况 (双向 O(1) 哈希对齐前台)
+    // 6. 在内存中组装报告匹配情况（先域名后纯净公司名）
     const items = listRes.rows.map(row => {
-      const dom = (row.website_domain || '').toLowerCase().trim();
-      const cleanComp = (row.clean_company_name || '').toLowerCase().trim();
-
-      // 先按域名匹配，若无则按纯净公司名匹配
-      const matched = (dom && reportsByDomain[dom]) 
-        ? reportsByDomain[dom] 
-        : (cleanComp && reportsByName[cleanComp]) 
-        ? reportsByName[cleanComp] 
-        : [];
+      const matched = matchReportsForContact(reportMaps, row);
 
       return {
         ...row,

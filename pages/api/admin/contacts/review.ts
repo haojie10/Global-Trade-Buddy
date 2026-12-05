@@ -4,6 +4,8 @@ import { withDb } from '../../../../lib/api-handler';
 import { requireAdmin } from '../../../../lib/auth';
 import { CREDIT_RULES, grantCredits } from '../../../../lib/credit-service';
 import { cleanCompanyNameForLookup } from '../../../../lib/domain-utils';
+import pool from '../../../../lib/db';
+import { getAdminContactsCaches } from '../../../../lib/admin-contacts-cache';
 
 async function adminReviewContributionHandler(
   req: NextApiRequest,
@@ -130,6 +132,9 @@ async function adminReviewContributionHandler(
     );
 
     await dbClient.query('COMMIT');
+
+    // 新增联系人后让后台全局统计缓存失效
+    getAdminContactsCaches(pool).stats.invalidate();
 
     return res.status(200).json({
       success: true,

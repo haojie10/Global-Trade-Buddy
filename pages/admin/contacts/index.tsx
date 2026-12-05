@@ -196,21 +196,31 @@ export default function AdminContactsPage() {
 
   // 防抖计时器
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // 用于取消过期请求，避免慢响应覆盖新结果
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
-  // 获取数据
-  const fetchContacts = async (pageToFetch = currentPage) => {
+  // 获取数据（query 显式传入，避免防抖闭包读到旧的 searchQuery）
+  const fetchContacts = async (
+    pageToFetch = currentPage,
+    opts: { query?: string; refresh?: boolean } = {}
+  ) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setLoading(true);
     try {
       const params = new URLSearchParams({
         page: pageToFetch.toString(),
         pageSize: pageSize.toString(),
-        search: searchQuery.trim(),
+        search: (opts.query ?? searchQuery).trim(),
         searchType,
         refStatus,
         verifyStatus,
       });
+      if (opts.refresh) params.set('refresh', '1');
 
-      const res = await fetch(`/api/admin/contacts?${params.toString()}`);
+      const res = await fetch(`/api/admin/contacts?${params.toString()}`, { signal: controller.signal });
       if (res.ok) {
         const json = await res.json();
         setContacts(json.data || []);
@@ -222,10 +232,11 @@ export default function AdminContactsPage() {
       } else {
         console.error('Failed to load contacts');
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('Error fetching contacts:', err);
     } finally {
-      setLoading(false);
+      if (fetchAbortRef.current === controller) setLoading(false);
     }
   };
 
@@ -240,7 +251,7 @@ export default function AdminContactsPage() {
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     searchTimeoutRef.current = setTimeout(() => {
       setCurrentPage(1);
-      fetchContacts(1);
+      fetchContacts(1, { query: val });
     }, 400);
   };
 
@@ -325,7 +336,7 @@ export default function AdminContactsPage() {
           </div>
           <button
             onClick={() => {
-              fetchContacts(currentPage);
+              fetchContacts(currentPage, { refresh: true });
               fetchContributions(contribStatus);
             }}
             className="admin-btn-secondary"
