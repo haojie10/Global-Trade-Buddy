@@ -60,5 +60,9 @@ public/*.mp4
 /scratch/
 wilcon_depot_report.html
 migration/*.csv
+migration/*.csv.gz
 
 
+
+# promo video (Remotion) local pipeline
+marketing-pipeline/promo-video/

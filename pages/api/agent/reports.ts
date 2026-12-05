@@ -21,9 +21,17 @@ function getSearchVariants(name: string): string[] {
 
   if (cleaned && cleaned.length >= 2) {
     variants.add(cleaned);
-    cleaned.split(' ').forEach(w => {
-      if (w.length >= 3) variants.add(w);
-    });
+    const words = cleaned.split(' ').filter(Boolean);
+    if (words.length > 1) {
+      // 复合词用通配符连接，如 "ISA%Traesko"，可跨越中划线、空格等
+      variants.add(words.join('%'));
+      // 仅当单个单词长度 >= 4 时才加入独立单字搜索（彻底避免 ISA, CO, THE 等超短词泛匹配泛滥冲垮结果）
+      words.forEach(w => {
+        if (w.length >= 4) variants.add(w);
+      });
+    } else if (words.length === 1 && words[0].length >= 2) {
+      variants.add(words[0]);
+    }
   }
   return Array.from(variants);
 }
@@ -66,6 +74,14 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
     const companyQuery = company.trim();
     const variants = getSearchVariants(companyQuery);
     const searchPatterns = variants.map(v => `%${v}%`);
+
+    // 构建清洗后主体名称的核心模糊匹配串（如 %ISA%Traesko%），用于结果优先级精准重排序
+    const cleanedRaw = companyQuery
+      .replace(/\b(AG|GmbH|LLC|Inc\.?|Ltd\.?|Corp\.?|PLC|SA|SAS|BV|SE|Co\.,\s*Ltd\.?|S\.p\.A\.|Pty\s*Ltd|Co\.?|Sp\.\s*z\s*o\.\s*o\.)\b/gi, '')
+      .replace(/[\(\)\[\]（）\-—_,\.&+/\\:]/g, ' ')
+      .trim()
+      .replace(/\s+/g, '%');
+    const exactPattern = cleanedRaw ? `%${cleanedRaw}%` : `%${companyQuery}%`;
     
     // 匹配主体公司实体与报告（使用子查询去重，严格限定 category = 'customer'，防止品类报告被误查重）
     const companyRes = await dbClient.query(`
@@ -92,9 +108,16 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
           OR r2.title ILIKE ANY($1)
         )
       )
-      ORDER BY r.created_at DESC
-      LIMIT 10
-    `, [searchPatterns]);
+      ORDER BY (
+        CASE
+          WHEN e.canonical_name ILIKE $2 THEN 0
+          WHEN r.title ILIKE $2 THEN 1
+          WHEN e.canonical_name ILIKE ANY($1) THEN 2
+          ELSE 3
+        END
+      ) ASC, r.created_at DESC
+      LIMIT 50
+    `, [searchPatterns, exactPattern]);
 
     if (companyRes.rows.length > 0) {
       return res.status(200).json({

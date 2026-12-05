@@ -361,9 +361,37 @@ def main():
         print(f"❌ 查重请求失败: {result['error']}", file=sys.stderr)
         sys.exit(1)
 
-    matched = result.get('matched', [])
-    if not result.get('exists') or not matched:
-        print("\n✅ [无重复] 平台目前尚未收录该企业客户报告，可以安全新建！\n")
+    matched_candidates = {}
+    for cand in result.get('matched', []):
+        if cand.get('id'):
+            matched_candidates[cand['id']] = cand
+
+    # 深度增强：若公司名称包含复合词（如 ISA-Traesko），提取其中最具区分度的核心长词（>=4字符）发起精准补充检索
+    clean_name = clean_company_name(company)
+    name_words = [w for w in clean_name.split() if len(w) >= 4]
+    if len(name_words) >= 1 and len(clean_name.split()) > 1:
+        longest_word = max(name_words, key=len)
+        sub_res = fetch_reports_from_api(company=longest_word)
+        if not sub_res.get('error'):
+            for cand in sub_res.get('matched', []):
+                if cand.get('id') and cand['id'] not in matched_candidates:
+                    matched_candidates[cand['id']] = cand
+
+    matched = list(matched_candidates.values())
+    # 避坑铁律：严格隔离报告类别，品类洞察/产品调研报告绝不能误判为已有企业战略报告
+    customer_matched = []
+    for cand in matched:
+        cat = cand.get('category')
+        title = cand.get('title') or ''
+        if cat == 'product' or any(k in title for k in ['品类洞察', '品类调研', '研发升级方案', '渠道调研报告']):
+            continue
+        if cat and cat != 'customer':
+            continue
+        customer_matched.append(cand)
+    matched = customer_matched
+
+    if not matched:
+        print("\n✅ [无重复] 平台目前尚未收录该企业客户战略报告（已过滤品类报告），可以安全新建！\n")
         sys.exit(0)
 
     # 对所有命中候选报告逐一执行消歧判定
