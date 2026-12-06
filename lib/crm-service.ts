@@ -241,8 +241,17 @@ export async function getContactsForReport(reportId: string, dbClient?: any): Pr
                   gender, birthday, department, social_linkedin, social_whatsapp, social_wechat, notes,
                   source_session
            FROM crm_contacts 
-           WHERE website_domain = $1 OR email_domain = $1
-           ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+           WHERE (website_domain = $1 OR email_domain = $1)
+             AND COALESCE(verify_status, 'unverified') != 'invalid'
+           ORDER BY
+             CASE verify_status
+               WHEN 'valid' THEN 1
+               WHEN 'risky' THEN 2
+               WHEN 'catch_all' THEN 2
+               ELSE 3
+             END ASC,
+             last_verified_at DESC NULLS LAST,
+             id ASC`,
           [websiteDomain]
         );
         contacts = pgRes.rows;
@@ -256,8 +265,17 @@ export async function getContactsForReport(reportId: string, dbClient?: any): Pr
                   gender, birthday, department, social_linkedin, social_whatsapp, social_wechat, notes,
                   source_session
            FROM crm_contacts 
-           WHERE clean_company_name = $1 
-           ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+           WHERE clean_company_name = $1
+             AND COALESCE(verify_status, 'unverified') != 'invalid'
+           ORDER BY
+             CASE verify_status
+               WHEN 'valid' THEN 1
+               WHEN 'risky' THEN 2
+               WHEN 'catch_all' THEN 2
+               ELSE 3
+             END ASC,
+             last_verified_at DESC NULLS LAST,
+             id ASC`,
           [cleanComp]
         );
         contacts = pgRes.rows;
@@ -280,8 +298,17 @@ export async function getContactsForReport(reportId: string, dbClient?: any): Pr
                       gender, birthday, department, social_linkedin, social_whatsapp, notes,
                       source_session
                FROM crm_contacts 
-               WHERE website_domain = ? OR email_domain = ?
-               ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+               WHERE (website_domain = ? OR email_domain = ?)
+                 AND COALESCE(verify_status, 'unverified') != 'invalid'
+               ORDER BY
+                 CASE verify_status
+                   WHEN 'valid' THEN 1
+                   WHEN 'risky' THEN 2
+                   WHEN 'catch_all' THEN 2
+                   ELSE 3
+                 END ASC,
+                 last_verified_at DESC NULLS LAST,
+                 id ASC`,
               [websiteDomain, websiteDomain]
             );
           }
@@ -295,8 +322,17 @@ export async function getContactsForReport(reportId: string, dbClient?: any): Pr
                       gender, birthday, department, social_linkedin, social_whatsapp, notes,
                       source_session
                FROM crm_contacts 
-               WHERE clean_company_name = ? 
-               ORDER BY last_verified_at DESC NULLS LAST, id ASC`,
+               WHERE clean_company_name = ?
+                 AND COALESCE(verify_status, 'unverified') != 'invalid'
+               ORDER BY
+                 CASE verify_status
+                   WHEN 'valid' THEN 1
+                   WHEN 'risky' THEN 2
+                   WHEN 'catch_all' THEN 2
+                   ELSE 3
+                 END ASC,
+                 last_verified_at DESC NULLS LAST,
+                 id ASC`,
               [cleanComp]
             );
           }
@@ -323,7 +359,7 @@ export async function getContactsForReport(reportId: string, dbClient?: any): Pr
  */
 export async function updateContactVerifyStatus(
   email: string,
-  status: 'valid' | 'invalid' | 'catch_all' | 'unverified',
+  status: 'valid' | 'invalid' | 'risky' | 'catch_all' | 'unverified',
   provider: string = 'dns_mx_handshake'
 ): Promise<boolean> {
   const normEmail = email.trim().toLowerCase();

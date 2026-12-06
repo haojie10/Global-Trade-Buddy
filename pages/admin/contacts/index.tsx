@@ -600,6 +600,7 @@ export default function AdminContactsPage() {
             >
               <option value="all">🛡️ 全部核验状态</option>
               <option value="valid">🟢 验证有效 (Valid)</option>
+              <option value="risky">🟡 有风险 (Risky)</option>
               <option value="unverified">⚪ 未验证 (Unverified)</option>
               <option value="invalid">🔴 无效邮箱 (Invalid)</option>
               <option value="catch_all">🟡 全域接收 (Catch All)</option>
@@ -801,6 +802,19 @@ export default function AdminContactsPage() {
                             >
                               🟢 有效
                             </span>
+                          ) : c.verify_status === 'risky' || c.verify_status === 'catch_all' ? (
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                padding: '2px 8px',
+                                borderRadius: '4px',
+                                fontSize: '0.75rem',
+                                background: 'rgba(245, 158, 11, 0.15)',
+                                color: '#f59e0b',
+                              }}
+                            >
+                              🟡 有风险
+                            </span>
                           ) : c.verify_status === 'invalid' ? (
                             <span
                               style={{
@@ -821,8 +835,9 @@ export default function AdminContactsPage() {
                                 padding: '2px 8px',
                                 borderRadius: '4px',
                                 fontSize: '0.75rem',
-                                background: 'rgba(245, 158, 11, 0.15)',
-                                color: '#f59e0b',
+                                background: '#ffffff',
+                                color: '#475569',
+                                border: '1px solid #cbd5e1',
                               }}
                             >
                               ⚪ 未验证

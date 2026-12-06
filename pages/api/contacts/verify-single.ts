@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import dns from 'dns';
+import { requireAdmin } from '../../../lib/auth';
 import { updateContactVerifyStatus } from '../../../lib/crm-service';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
@@ -7,6 +8,11 @@ const EMAIL_REGEX = /^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  const session = requireAdmin(req);
+  if (!session) {
+    return res.status(403).json({ error: '权限不足，仅管理员可执行邮箱核验' });
   }
 
   const { email } = req.body;

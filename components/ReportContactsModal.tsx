@@ -15,7 +15,7 @@ export interface ReportContact {
   industry: string;
   products: string;
   website_domain: string;
-  verify_status: 'unverified' | 'valid' | 'invalid' | 'catch_all' | string;
+  verify_status: 'unverified' | 'valid' | 'risky' | 'invalid' | 'catch_all' | string;
   last_verified_at: string | null;
   gender?: string;
   birthday?: string;
@@ -67,7 +67,6 @@ export default function ReportContactsModal({
   const [unlockedState, setUnlockedState] = useState<boolean>(isUnlocked);
   const [isUnlocking, setIsUnlocking] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
-  const [verifyingEmail, setVerifyingEmail] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -166,35 +165,6 @@ export default function ReportContactsModal({
     }
   };
 
-  const handleVerify = async (contact: ReportContact) => {
-    if (verifyingEmail) return;
-    setVerifyingEmail(contact.email);
-
-    try {
-      const res = await fetch('/api/contacts/verify-single', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: contact.email, contactId: contact.id }),
-      });
-      const data = await res.json();
-      if (data.success && data.status) {
-        setContacts(prev =>
-          prev.map(c =>
-            c.email === contact.email
-              ? { ...c, verify_status: data.status, last_verified_at: data.verifiedAt || new Date().toISOString() }
-              : c
-          )
-        );
-      } else {
-        alert(data.reason || '验证失败，请稍后重试');
-      }
-    } catch {
-      alert('连接验证服务器失败');
-    } finally {
-      setVerifyingEmail(null);
-    }
-  };
-
   const handleContributeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
@@ -262,7 +232,8 @@ export default function ReportContactsModal({
     }
   };
 
-  const filteredContacts = contacts.filter(c => {
+  const visibleContacts = contacts.filter(c => c.verify_status !== 'invalid');
+  const filteredContacts = visibleContacts.filter(c => {
     if (!searchTerm) return true;
     const term = searchTerm.toLowerCase();
     return (
@@ -275,26 +246,7 @@ export default function ReportContactsModal({
     );
   });
 
-  const getVerifyBadge = (status: string, targetEmail: string) => {
-    if (verifyingEmail === targetEmail) {
-      return (
-        <span style={{
-          background: 'rgba(59, 130, 246, 0.1)',
-          color: '#2563eb',
-          border: '1px solid rgba(59, 130, 246, 0.3)',
-          padding: '2px 8px',
-          borderRadius: '6px',
-          fontSize: '0.75rem',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '4px',
-          fontWeight: 500,
-        }}>
-          校验中...
-        </span>
-      );
-    }
-
+  const getVerifyBadge = (status: string) => {
     if (status === 'valid') {
       return (
         <span style={{
@@ -311,27 +263,27 @@ export default function ReportContactsModal({
       );
     }
 
-    if (status === 'invalid') {
+    if (status === 'risky' || status === 'catch_all') {
       return (
         <span style={{
-          background: 'rgba(239, 68, 68, 0.1)',
-          color: '#dc2626',
-          border: '1px solid rgba(239, 68, 68, 0.3)',
+          background: 'rgba(245, 158, 11, 0.14)',
+          color: '#b45309',
+          border: '1px solid rgba(245, 158, 11, 0.4)',
           padding: '2px 8px',
           borderRadius: '6px',
           fontSize: '0.75rem',
           fontWeight: 500,
         }}>
-          ✕ 退信/无效
+          ⚠ 有风险
         </span>
       );
     }
 
     return (
       <span style={{
-        background: 'rgba(100, 116, 139, 0.1)',
-        color: '#64748b',
-        border: '1px solid rgba(100, 116, 139, 0.2)',
+        background: '#ffffff',
+        color: '#475569',
+        border: '1px solid #cbd5e1',
         padding: '2px 8px',
         borderRadius: '6px',
         fontSize: '0.75rem',
@@ -791,35 +743,16 @@ export default function ReportContactsModal({
                       )}
                     </div>
 
-                    {/* 验证操作与状态栏 */}
+                    {/* 验证状态栏（仅展示平台核验状态，不向普通用户开放手动验证触发） */}
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '4px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        {getVerifyBadge(c.verify_status, c.email)}
+                        {getVerifyBadge(c.verify_status)}
                         {c.last_verified_at && (
                           <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>
                             验证于 {new Date(c.last_verified_at).toLocaleDateString()}
                           </span>
                         )}
                       </div>
-
-                      {c.verify_status !== 'valid' && (
-                        <button
-                          onClick={() => handleVerify(c)}
-                          disabled={verifyingEmail === c.email}
-                          style={{
-                            background: '#ffffff',
-                            border: '1px solid #cbd5e1',
-                            borderRadius: '8px',
-                            padding: '4px 10px',
-                            fontSize: '0.75rem',
-                            color: '#334155',
-                            cursor: verifyingEmail === c.email ? 'wait' : 'pointer',
-                            fontWeight: 500,
-                          }}
-                        >
-                          {verifyingEmail === c.email ? '握手探测中...' : '点击验证邮箱'}
-                        </button>
-                      )}
                     </div>
                   </div>
                 ))

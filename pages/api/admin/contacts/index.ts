@@ -100,9 +100,13 @@ async function contactsHandler(req: NextApiRequest, res: NextApiResponse, dbClie
 
   // 验证状态
   if (verifyStatus && verifyStatus !== 'all') {
-    whereClauses.push(`c.verify_status = $${paramIndex}`);
-    queryParams.push(verifyStatus);
-    paramIndex++;
+    if (verifyStatus === 'risky') {
+      whereClauses.push(`c.verify_status IN ('risky', 'catch_all')`);
+    } else {
+      whereClauses.push(`c.verify_status = $${paramIndex}`);
+      queryParams.push(verifyStatus);
+      paramIndex++;
+    }
   }
 
   // 引用状态筛选优化 (双轨并行: 域名匹配 OR 纯净公司名匹配)

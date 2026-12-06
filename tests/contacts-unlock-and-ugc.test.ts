@@ -6,6 +6,7 @@ import unlockContactsHandler from '../pages/api/reports/[id]/unlock-contacts';
 import contributeHandler from '../pages/api/contacts/contribute';
 import adminContributionsHandler from '../pages/api/admin/contacts/contributions';
 import adminReviewHandler from '../pages/api/admin/contacts/review';
+import verifySingleHandler from '../pages/api/contacts/verify-single';
 
 describe('Contacts Unlock (5 Credits) & UGC Contribution Review (+10 Credits)', () => {
   let dbClient: Client;
@@ -317,5 +318,64 @@ describe('Contacts Unlock (5 Credits) & UGC Contribution Review (+10 Credits)', 
     expect(carol).toBeDefined();
     expect(carol.social_wechat).toBe('carol_sourcing');
     expect(carol.social_whatsapp).toBe('+15550199');
+  });
+
+  it('6. restricts /api/contacts/verify-single to admin users only', async () => {
+    const guestRes = mockReqRes({
+      method: 'POST',
+      body: { email: 'alice@acmeretail.com' },
+    });
+    await verifySingleHandler(guestRes.req, guestRes.res);
+    expect(guestRes.getStatus()).toBe(403);
+
+    const userRes = mockReqRes({
+      method: 'POST',
+      body: { email: 'alice@acmeretail.com' },
+      session: { userId: normalUser.id, role: 'user' },
+    });
+    await verifySingleHandler(userRes.req, userRes.res);
+    expect(userRes.getStatus()).toBe(403);
+
+    const adminRes = mockReqRes({
+      method: 'POST',
+      body: { email: 'not-an-email' },
+      session: { userId: adminUser.id, role: 'admin' },
+    });
+    await verifySingleHandler(adminRes.req, adminRes.res);
+    expect(adminRes.getStatus()).toBe(200);
+    expect(adminRes.getJson().status).toBe('invalid');
+  });
+
+  it('7. hides invalid contacts on frontend while ordering valid > risky > unverified', async () => {
+    await dbClient.query(
+      `INSERT INTO crm_contacts (
+         email, company_name, clean_company_name, website_domain, email_domain,
+         contact_name, verify_status
+       ) VALUES
+       ('risky@acmeretail.com', 'Acme Retail Inc.', 'acme retail', 'acmeretail.com', 'acmeretail.com',
+        'Risky Buyer', 'risky'),
+       ('dead@acmeretail.com', 'Acme Retail Inc.', 'acme retail', 'acmeretail.com', 'acmeretail.com',
+        'Dead Email', 'invalid')
+       ON CONFLICT (email) DO UPDATE SET verify_status = EXCLUDED.verify_status`
+    );
+
+    const adminRes = mockReqRes({
+      method: 'GET',
+      query: { id: customerReport.id },
+      session: { userId: adminUser.id, role: 'admin' },
+    });
+    await contactsGetHandler(adminRes.req, adminRes.res);
+    expect(adminRes.getStatus()).toBe(200);
+    const list = adminRes.getJson().contacts;
+    const emails = list.map((c: any) => c.email);
+    expect(emails).not.toContain('dead@acmeretail.com');
+    expect(emails).toContain('risky@acmeretail.com');
+
+    const validIdx = list.findIndex((c: any) => c.verify_status === 'valid');
+    const riskyIdx = list.findIndex((c: any) => c.verify_status === 'risky');
+    const unverifiedIdx = list.findIndex((c: any) => c.verify_status === 'unverified');
+    expect(validIdx).toBeGreaterThanOrEqual(0);
+    expect(riskyIdx).toBeGreaterThan(validIdx);
+    expect(unverifiedIdx).toBeGreaterThan(riskyIdx);
   });
 });

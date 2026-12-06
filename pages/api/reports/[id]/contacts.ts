@@ -56,8 +56,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                    industry, products, verify_status, last_verified_at,
                    gender, birthday, department, social_linkedin, social_whatsapp, notes, source_session
             FROM crm_contacts
-            WHERE website_domain = ? OR email_domain = ?
-            ORDER BY last_verified_at DESC NULLS LAST, id ASC
+            WHERE (website_domain = ? OR email_domain = ?)
+              AND COALESCE(verify_status, 'unverified') != 'invalid'
+            ORDER BY
+              CASE verify_status
+                WHEN 'valid' THEN 1
+                WHEN 'risky' THEN 2
+                WHEN 'catch_all' THEN 2
+                ELSE 3
+              END ASC,
+              last_verified_at DESC NULLS LAST,
+              id ASC
             LIMIT 50
           `).all(domain, domain);
         }
@@ -69,7 +78,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                    gender, birthday, department, social_linkedin, social_whatsapp, notes, source_session
             FROM crm_contacts
             WHERE clean_company_name = ?
-            ORDER BY last_verified_at DESC NULLS LAST, id ASC
+              AND COALESCE(verify_status, 'unverified') != 'invalid'
+            ORDER BY
+              CASE verify_status
+                WHEN 'valid' THEN 1
+                WHEN 'risky' THEN 2
+                WHEN 'catch_all' THEN 2
+                ELSE 3
+              END ASC,
+              last_verified_at DESC NULLS LAST,
+              id ASC
             LIMIT 50
           `).all(cleanComp);
         }
