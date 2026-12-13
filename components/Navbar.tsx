@@ -180,7 +180,30 @@ export default function Navbar({
             {mobileMenuOpen ? '✕' : '☰'}
           </button>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '24px', fontSize: '1rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '18px', fontSize: '1rem' }}>
+            <Link
+              href="/guide"
+              title="使用指南与视频教程"
+              aria-label="使用指南与视频教程"
+              style={{
+                width: '30px',
+                height: '30px',
+                borderRadius: '9999px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                textDecoration: 'none',
+                fontSize: '0.88rem',
+                fontWeight: 700,
+                color: 'var(--color-text)',
+                background: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(18, 18, 18, 0.05)',
+                border: dark ? '1px solid rgba(255, 255, 255, 0.14)' : '1px solid rgba(18, 18, 18, 0.1)',
+                transition: 'all 0.2s',
+              }}
+              className="nav-menu-item"
+            >
+              ?
+            </Link>
             {userId ? (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -293,6 +316,32 @@ export default function Navbar({
                           上传新报告
                         </button>
                       )}
+                      <Link
+                        href="/guide"
+                        style={{
+                          textDecoration: 'none',
+                          color: 'var(--color-text)',
+                          fontSize: '0.92rem',
+                          textAlign: 'left',
+                          padding: '9px 14px',
+                          borderRadius: '8px',
+                          display: 'block',
+                          width: '100%',
+                          cursor: 'pointer',
+                          transition: 'background 0.15s, color 0.15s',
+                          boxSizing: 'border-box'
+                        }}
+                        onMouseOver={(e) => {
+                          e.currentTarget.style.background = 'rgba(255, 100, 30, 0.12)';
+                          e.currentTarget.style.color = 'var(--color-accent)';
+                        }}
+                        onMouseOut={(e) => {
+                          e.currentTarget.style.background = 'transparent';
+                          e.currentTarget.style.color = 'var(--color-text)';
+                        }}
+                      >
+                        使用指南
+                      </Link>
                       <button 
                         onClick={() => setShowChangePassword(true)}
                         style={{
@@ -506,6 +555,9 @@ export default function Navbar({
           >
             问题反馈
           </button>
+          <Link href="/guide" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none', color: 'var(--color-accent)', fontSize: '1.1rem', fontWeight: 500, padding: '8px 0', display: 'block' }}>
+            使用指南
+          </Link>
           
           <hr style={{ border: 'none', borderTop: dark ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(18,18,18,0.05)', margin: '8px 0' }} />
           

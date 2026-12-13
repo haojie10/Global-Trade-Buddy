@@ -967,9 +967,17 @@ export default function ReportContactsModal({
           fontSize: '0.75rem',
           color: '#64748b',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
             <span>🛡️</span>
             <span>企业采购邮箱均支持单点活性验证，解锁后永久免费复看。</span>
+            <a
+              href="/guide#lesson-05-contacts"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: '#ff641e', fontWeight: 600, textDecoration: 'none', marginLeft: '4px' }}
+            >
+              使用教程 ↗
+            </a>
           </div>
           <button
             onClick={onClose}

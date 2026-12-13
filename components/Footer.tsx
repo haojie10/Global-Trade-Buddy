@@ -120,6 +120,19 @@ export default function Footer() {
               个人图谱
             </Link>
 
+            <Link
+              href="/guide"
+              style={{
+                color: 'var(--color-muted, #555)',
+                textDecoration: 'none',
+                transition: 'color 0.2s'
+              }}
+              onMouseOver={(e) => (e.currentTarget.style.color = 'var(--color-accent, #ff641e)')}
+              onMouseOut={(e) => (e.currentTarget.style.color = 'var(--color-muted, #555)')}
+            >
+              使用指南
+            </Link>
+
             <span style={{ color: 'rgba(18, 18, 18, 0.15)' }}>|</span>
 
             <button

@@ -145,6 +145,7 @@ async function main() {
       addUrl(`${BASE_URL}/wiki`, 'static');
       addUrl(`${BASE_URL}/reports`, 'static');
       addUrl(`${BASE_URL}/news`, 'static');
+      addUrl(`${BASE_URL}/guide`, 'static');
     }
 
     // 2. 若未手动指定 URL 且数据库可用，通过数据库进行精准优先级与增量分析

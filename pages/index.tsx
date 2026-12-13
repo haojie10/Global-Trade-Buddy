@@ -2,6 +2,7 @@ import { GetServerSideProps } from 'next';
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import Head from 'next/head';
+import Link from 'next/link';
 import pool from '../lib/db';
 import { resolveSsrAuth } from '../lib/ssr-auth';
 import dynamic from 'next/dynamic';
@@ -550,6 +551,25 @@ export default function HomePage({
                 <button className="gtb-btn-ghost" onClick={() => router.push('/reports')}>
                   看示例报告
                 </button>
+              </div>
+
+              <div style={{ marginTop: '12px' }}>
+                <Link
+                  href="/guide"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '0.86rem',
+                    fontWeight: 500,
+                    color: '#5c5148',
+                    textDecoration: 'none',
+                    pointerEvents: 'auto',
+                  }}
+                >
+                  <span style={{ color: '#ff641e' }}>▶</span>
+                  <span>3 分钟使用指南：图文 + 视频快速上手全站模块 →</span>
+                </Link>
               </div>
 
               {stats && (

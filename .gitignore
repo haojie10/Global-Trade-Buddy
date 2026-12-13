@@ -64,5 +64,6 @@ migration/*.csv.gz
 
 
 
-# promo video (Remotion) local pipeline
+# promo & user-guide video (Remotion) local pipelines (videos are hosted on COS)
 marketing-pipeline/promo-video/
+marketing-pipeline/user-guide-video/

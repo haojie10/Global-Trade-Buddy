@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>外贸智友 Market Graphic — 用户使用手册 & 视频教程</title>
+<style>
+  :root {
+    --bg: #f7f3ee;
+    --card: #ffffff;
+    --ink: #1d1a17;
+    --ink2: #5b544d;
+    --line: rgba(29, 26, 23, 0.09);
+    --orange: #ff641e;
+    --orange-soft: rgba(255, 100, 30, 0.10);
+    --green: #16a34a;
+    --radius: 16px;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", sans-serif;
+    --mono: "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    color: var(--ink);
+    font-family: var(--font);
+    line-height: 1.75;
+  }
+  a { color: var(--orange); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .layout {
+    max-width: 1280px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 256px minmax(0, 1fr);
+    gap: 32px;
+    padding: 28px 24px 96px;
+  }
+  .sidebar {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 20px 16px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 14px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand-badge {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: var(--orange); color: #fff;
+    display: grid; place-items: center;
+    font-weight: 900; font-size: 13px; letter-spacing: 0.5px;
+  }
+  .brand-title { font-weight: 800; font-size: 15px; line-height: 1.25; }
+  .brand-sub { font-size: 12px; color: var(--ink2); }
+
+  .toc { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+  .toc a {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 10px;
+    color: var(--ink2); font-size: 14px; font-weight: 500;
+    transition: background 0.15s, color 0.15s;
+  }
+  .toc a:hover, .toc a.active {
+    background: var(--orange-soft); color: var(--orange); text-decoration: none;
+  }
+  .toc .num { font-family: var(--mono); font-size: 12px; opacity: 0.7; min-width: 20px; }
+
+  .orient-bar {
+    margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line);
+    font-size: 12px; color: var(--ink2);
+  }
+  .seg {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px;
+    background: var(--bg); padding: 4px; border-radius: 10px;
+  }
+  .seg button {
+    border: none; background: transparent; padding: 7px 6px; border-radius: 8px;
+    font-size: 12px; font-weight: 600; color: var(--ink2); cursor: pointer;
+    font-family: inherit; transition: all 0.15s;
+  }
+  .seg button[aria-pressed="true"] {
+    background: var(--orange); color: #fff; box-shadow: 0 4px 12px rgba(255,100,30,0.28);
+  }
+
+  main { min-width: 0; display: flex; flex-direction: column; gap: 28px; }
+  .hero {
+    background: linear-gradient(135deg, #ffffff 0%, #fff7f2 100%);
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    padding: 36px 38px;
+    box-shadow: 0 20px 50px rgba(80, 40, 10, 0.06);
+  }
+  .eyebrow {
+    font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: 2px;
+    color: var(--orange); text-transform: uppercase;
+  }
+  .hero h1 { margin: 8px 0 10px; font-size: clamp(26px, 4vw, 38px); line-height: 1.2; }
+  .hero p { margin: 0; color: var(--ink2); max-width: 720px; }
+  .meta-pills { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: var(--orange-soft); color: var(--orange);
+  }
+  .pill.neutral { background: rgba(29,26,23,0.06); color: var(--ink2); }
+
+  section.chapter {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 30px 34px;
+    box-shadow: 0 12px 34px rgba(80, 40, 10, 0.04);
+    scroll-margin-top: 24px;
+  }
+  .ch-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 14px; margin-bottom: 20px; }
+  .ch-no { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--orange); letter-spacing: 1px; }
+  .ch-head h2 { margin: 4px 0 0; font-size: 24px; line-height: 1.3; }
+  section.chapter h3 { margin: 22px 0 10px; font-size: 17px; color: var(--ink); }
+  section.chapter p { margin: 0 0 12px; color: var(--ink2); }
+  section.chapter ul, section.chapter ol { margin: 0 0 14px; padding-left: 22px; color: var(--ink2); }
+  section.chapter li { margin-bottom: 6px; }
+  strong { color: var(--ink); }
+  code { font-family: var(--mono); font-size: 0.88em; background: var(--bg); padding: 2px 6px; border-radius: 6px; color: var(--ink); }
+
+  .tip {
+    background: #fff9f5; border-left: 4px solid var(--orange);
+    padding: 12px 16px; border-radius: 0 12px 12px 0; margin: 14px 0; font-size: 14px; color: var(--ink2);
+  }
+  .shot {
+    width: 100%; border-radius: 14px; border: 1px solid var(--line);
+    box-shadow: 0 10px 28px rgba(80, 40, 10, 0.08); margin: 14px 0; display: block;
+  }
+
+  /* 章节配套视频播放器 */
+  .video-card {
+    background: #faf7f3; border: 1px solid var(--line); border-radius: 16px;
+    padding: 16px; margin: 16px 0 22px;
+  }
+  .video-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .video-label { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .video-label .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); }
+  .video-links { font-size: 12px; font-family: var(--mono); color: var(--ink2); }
+  .video-wrap { display: flex; justify-content: center; }
+  .video-wrap video {
+    width: 100%; max-height: 520px; border-radius: 12px; background: #1d1a17;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
+  }
+  body[data-orient="v"] .video-wrap video { max-width: 340px; max-height: 610px; }
+
+  /* 响应式数据表格（带容器查询） */
+  .table-wrapper {
+    overflow: auto; max-inline-size: 100%; margin: 14px 0;
+    border: 1px solid var(--line); border-radius: 12px; container-type: inline-size;
+  }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+  thead th {
+    position: sticky; inset-block-start: 0; background: #faf6f1;
+    text-align: left; padding: 11px 14px; font-weight: 700; border-bottom: 1px solid var(--line);
+  }
+  tbody td, tbody th {
+    padding: 10px 14px; border-bottom: 1px solid var(--line); text-align: left; color: var(--ink2);
+  }
+  tbody th { font-weight: 700; color: var(--ink); }
+  tbody tr:last-child td, tbody tr:last-child th { border-bottom: none; }
+  .credit-plus { color: var(--orange); font-weight: 800; font-family: var(--mono); }
+  .credit-free { color: var(--green); font-weight: 800; }
+  .credit-minus { color: var(--ink); font-weight: 800; font-family: var(--mono); }
+
+  /* FAQ 原生 details 折叠面板 */
+  .accordion details {
+    border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; background: #fff;
+  }
+  .accordion summary {
+    list-style: none; display: flex; align-items: center; gap: 10px;
+    padding: 14px 16px; font-weight: 700; cursor: pointer;
+  }
+  .accordion summary::before {
+    content: "▸"; color: var(--orange); font-size: 14px; flex-shrink: 0;
+    transition: rotate 0.2s;
+  }
+  .accordion details[open] > summary::before { rotate: 90deg; }
+  .accordion details::details-content {
+    interpolate-size: allow-keywords; overflow: clip; contain: layout;
+  }
+  .accordion details:not([open])::details-content { block-size: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    .accordion details::details-content {
+      transition: block-size 0.25s ease, content-visibility 0.25s ease allow-discrete;
+    }
+  }
+  .accordion .ans { padding: 0 16px 14px 34px; color: var(--ink2); font-size: 14px; }
+
+  @media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; padding: 16px 14px 64px; }
+    .sidebar { position: static; max-height: none; }
+    section.chapter, .hero { padding: 22px 18px; }
+  }
+</style>
+</head>
+<body data-orient="h">
+<div class="layout">
+  <aside class="sidebar" aria-label="手册目录">
+    <div class="brand">
+      <div class="brand-badge">MG</div>
+      <div>
+        <div class="brand-title">外贸智友使用手册</div>
+        <div class="brand-sub">marketgraphic.cn</div>
+      </div>
+    </div>
+    <nav>
+      <ul class="toc">
+        <li><a href="#full-course"><span class="num">00</span>合集完整视频</a></li>
+        <li><a href="#ch-01"><span class="num">01</span>平台总览</a></li>
+        <li><a href="#ch-02"><span class="num">02</span>注册与登录</a></li>
+        <li><a href="#ch-03"><span class="num">03</span>报告大厅</a></li>
+        <li><a href="#ch-04"><span class="num">04</span>阅读报告详情</a></li>
+        <li><a href="#ch-05"><span class="num">05</span>采购联系人</a></li>
+        <li><a href="#ch-06"><span class="num">06</span>个人图谱</a></li>
+        <li><a href="#ch-07"><span class="num">07</span>每日资讯</a></li>
+        <li><a href="#ch-08"><span class="num">08</span>行业百科</a></li>
+        <li><a href="#ch-09"><span class="num">09</span>报告定制与反馈</a></li>
+        <li><a href="#ch-10"><span class="num">10</span>Credits 与邀请</a></li>
+        <li><a href="#faq"><span class="num">?</span>常见问题 FAQ</a></li>
+      </ul>
+    </nav>
+    <div class="orient-bar">
+      <div>教程视频画幅切换：</div>
+      <div class="seg" role="group" aria-label="视频画幅">
+        <button type="button" data-set-orient="h" aria-pressed="true">横版 16:9</button>
+        <button type="button" data-set-orient="v" aria-pressed="false">竖版 9:16</button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">USER MANUAL &amp; VIDEO TUTORIALS</div>
+      <h1>外贸智友 Market Graphic 用户使用手册</h1>
+      <p>面向中国外贸业务员、SOHO 与出海企业管理者的全模块操作指南。每一章均配有真实界面图文与 AI 中文配音教程视频（支持一键切换横版 16:9 / 竖版 9:16）。</p>
+      <div class="meta-pills">
+        <span class="pill">🎁 注册即送 500 Credits</span>
+        <span class="pill neutral">📖 全站报告登录免费读</span>
+        <span class="pill neutral">🎬 10 课分集 + 1 部完整合集</span>
+      </div>
+    </header>
+
+    <section class="chapter" id="full-course">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">COMPLETE COURSE · 合集</div>
+          <h2>全站使用教程完整合集（第 1–10 课连播）</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="00-full-course"></div>
+    </section>
+
+    <section class="chapter" id="ch-01">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 01</div>
+          <h2>一、平台总览：认识外贸智友</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="01-overview"></div>
+      <p><strong>外贸智友（Market Graphic）</strong> 用 360° 视角帮你看清海外客户在市场中的位置：<strong>上游是谁、下游是谁、竞争者是谁、走哪些渠道</strong>，让你在开发客户、报价与参展前比同行快一步。</p>
+      <img class="shot" src="images/home_hero.jpg" alt="外贸智友首页" loading="lazy" />
+      <h3>顶部导航栏 = 全部功能入口</h3>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="导航栏功能表">
+        <table>
+          <thead><tr><th>导航项</th><th>核心作用</th><th>是否需要登录</th></tr></thead>
+          <tbody>
+            <tr><th>每日资讯</th><td>54 个外贸相关行业海外动态，支持多选订阅</td><td>否</td></tr>
+            <tr><th>行业百科</th><td>「国家 × 品类」海外流通图谱、价格瀑布、代表买家</td><td>否（完全免费）</td></tr>
+            <tr><th>报告大厅</th><td>全部深度研报：客户洞察 + 品类分析</td><td>列表免登；阅读全文需登录（免费）</td></tr>
+            <tr><th>个人图谱</th><td>把你收藏的报告自动连成星空关系网</td><td>是</td></tr>
+            <tr><th>报告定制</th><td>提交定向渠道品类调研或企业洞察需求</td><td>是</td></tr>
+            <tr><th>问题反馈</th><td>提交使用问题、功能建议与数据纠错</td><td>是</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="tip">📱 手机端点击右上角 <strong>☰</strong> 打开菜单，所有模块入口与电脑端一致，底部显示「⚡ 剩余点数」。</div>
+    </section>
+
+    <section class="chapter" id="ch-02">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 02</div>
+          <h2>二、注册、登录与账号安全</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="02-account"></div>
+      <h3>注册新账号（立送 500 Credits）</h3>
+      <ol>
+        <li>点击右上角 <strong>「登录 / 注册」</strong>（或首页 <strong>「免费开始」</strong>），在窗口底部点击 <strong>「立即注册」</strong>。</li>
+        <li>填写 <strong>昵称</strong>（限 5 个汉字 / 10 字节，仅限中英文与数字）。</li>
+        <li>输入常用 <strong>邮箱</strong>，点击 <strong>「发送验证码」</strong> 并填入收到的验证码。</li>
+        <li>设置 <strong>密码</strong>（至少 8 位，必须包含字母和数字），点击 <strong>「注册」</strong>，账户立即到账 <strong>500 Credits</strong>。</li>
+      </ol>
+      <img class="shot" src="images/auth_register.jpg" alt="新用户注册窗口" loading="lazy" />
+      <h3>找回密码与修改密码</h3>
+      <ul>
+        <li><strong>忘记密码</strong>：登录窗口点击「忘记密码？」→ 邮箱收验证码 → 设置新密码 →「确认重置密码」。</li>
+        <li><strong>修改密码 / 退出登录</strong>：鼠标悬停右上角 <strong>昵称 ▼</strong>（手机端在 ☰ 菜单底部），输入当前旧密码与两次新密码即可。</li>
+      </ul>
+    </section>
+
+    <section class="chapter" id="ch-03">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 03</div>
+          <h2>三、报告大厅：找到你要的报告</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="03-reports"></div>
+      <p>入口：导航栏 <strong>「报告大厅」</strong>（<code>/reports</code>）。汇集 <strong>客户洞察</strong>（单个海外企业 360° 战略情报）与 <strong>品类分析</strong>（某渠道 × 某品类深度调研）两类报告。</p>
+      <img class="shot" src="images/reports.jpg" alt="报告大厅" loading="lazy" />
+      <ul>
+        <li><strong>搜索框</strong>：输入公司名、品类或渠道关键词（如 <code>Dollar</code>、<code>LED</code>、<code>Costco</code>）即时过滤。</li>
+        <li><strong>三维组合筛选</strong>：报告类别 × 市场区域 × 54 个标准行业。</li>
+        <li><strong>收藏与阅读</strong>：点击卡片右上角 <strong>☆ 星标</strong> 收藏进个人图谱；点击底部按钮进入报告详情；向下滚动自动加载更多。</li>
+      </ul>
+    </section>
+
+    <section class="chapter" id="ch-04">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 04</div>
+          <h2>四、阅读报告详情：收藏、笔记与离线下载</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="04-report-detail"></div>
+      <p>未登录仅展示摘要与章节大纲；<strong>登录后全站所有报告均可免费在线阅读全文</strong>。</p>
+      <img class="shot" src="images/report_top.jpg" alt="报告详情页" loading="lazy" />
+      <ul>
+        <li><strong>下载离线 HTML (-10 Credits)</strong>：导出完整独立 HTML 研报，<strong>同一账号重复下载同一报告免费</strong>。</li>
+        <li><strong>全屏沉浸阅读</strong>：点击正文右下角全屏按钮，按 <code>Esc</code> 退出；正文图片支持点击放大预览。</li>
+        <li><strong>加入图谱 (点击收藏)</strong>：一键加入或移出你的个人知识图谱。</li>
+        <li><strong>业务备忘笔记</strong>：记录跟进要点与谈判纪要，仅自己可见，并同步显示在个人图谱节点面板中。</li>
+        <li><strong>延伸知识链条</strong>：文末推荐相关联报告，帮你顺藤摸瓜发现更多商机。</li>
+      </ul>
+      <div class="tip">🔒 版权保护：报告页面带有包含您账号信息的动态水印，请勿截图外传。</div>
+    </section>
+
+    <section class="chapter" id="ch-05">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 05</div>
+          <h2>五、采购联系人：解锁与补充</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="05-contacts"></div>
+      <h3>5.1 打包解锁决策人（5 Credits / 企业）</h3>
+      <p>打开客户洞察报告，点击顶部 <strong>「采购联系人 [N位 · 5 Credits]」</strong>。未解锁前不返回任何邮箱或电话明文；一次性消耗 <strong>5 Credits</strong> 即可解锁该企业名下 <strong>全部</strong> 采购联系人，之后 <strong>永久免费复看</strong>。</p>
+      <img class="shot" src="images/contacts_locked.jpg" alt="采购联系人解锁窗口" loading="lazy" />
+      <ul>
+        <li>解锁后可按姓名、邮箱、电话、微信号或职位关键词搜索，一键 <strong>「复制」</strong> 联系方式。</li>
+        <li>邮箱活性状态标注：<strong>✓ 有效邮箱</strong>（绿）、<strong>⚠ 有风险</strong>（黄）、<strong>未验证</strong>。</li>
+      </ul>
+      <h3>5.2 补充联系人赚 Credits（+10 Credits / 条）</h3>
+      <p>点击 <strong>「+ 补充联系人 (+10 Credits)」</strong>，填写 <strong>联系人姓名</strong> 与 <strong>企业官方邮箱</strong>（自动拦截 Gmail/QQ/163 等公共邮箱），管理员审核通过即奖励 <strong>+10 Credits</strong>，可无限累计。</p>
+    </section>
+
+    <section class="chapter" id="ch-06">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 06</div>
+          <h2>六、个人图谱：你的私人商业知识库</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="06-graph"></div>
+      <p>入口：导航栏 <strong>「个人图谱」</strong>（需登录，建议电脑端使用）。所有 <strong>已收藏</strong> 报告自动连成交互式星空拓扑网图。</p>
+      <img class="shot" src="images/graph.jpg" alt="个人图谱" loading="lazy" />
+      <ul>
+        <li><strong>节点与连线</strong>：橙色 = 客户洞察、灰色 = 品类分析；连线区分竞争、供销、经营、涉及四种关系。</li>
+        <li><strong>筛选与聚焦</strong>：顶部按区域市场、国家、产品品类多选筛选；点击任意节点聚焦其一阶关联，右侧查看概述、编辑备忘笔记或直接跳转阅读。</li>
+        <li><strong>整体情况看板 &amp; 你的报告</strong>：未选中节点时展示总报告数与覆盖市场；页面下方汇总全部已收藏报告，取消不常用收藏可让图谱更清晰。</li>
+      </ul>
+    </section>
+
+    <section class="chapter" id="ch-07">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 07</div>
+          <h2>七、每日资讯：追踪 54 个行业动态</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="07-news"></div>
+      <p>入口：导航栏 <strong>「每日资讯」</strong>（<code>/news</code>）。实时追踪海外大买家采购动向、行业协会标准与关税合规变动。</p>
+      <img class="shot" src="images/news.jpg" alt="每日资讯大厅" loading="lazy" />
+      <ul>
+        <li>支持关键词搜索与市场区域筛选；点击 <strong>「展开选择 54 个行业 ▾」</strong> 多选订阅，浏览器自动记住你的偏好。</li>
+        <li>详情页提供中文深度解读、<strong>「查看新闻原文 ↗」</strong>，以及文末 <strong>「相关深度出海研报推荐」</strong>。</li>
+      </ul>
+    </section>
+
+    <section class="chapter" id="ch-08">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 08</div>
+          <h2>八、行业百科：免费查阅海外市场流通图谱</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="08-wiki"></div>
+      <p>入口：导航栏 <strong>「行业百科」</strong>（<code>/wiki</code>），<strong>免登录、免费开放阅读</strong>。按「国家 × 品类」拆解全链路渠道结构与价格瀑布。</p>
+      <img class="shot" src="images/wiki_index.jpg" alt="行业百科大厅" loading="lazy" />
+      <ul>
+        <li>支持直接搜索 <strong>6 位 HS 编码</strong>（如 <code>940542</code>），或按市场大区、54 标准品类、流通原型筛选。</li>
+        <li>词条包含：核心事实速览（市场体量、本土/进口占比、FOB → 终端零售倍率）、供给源头格局、全链路渠道分布、代表买家、FAQ 及机器直读 Markdown 链接。</li>
+      </ul>
+    </section>
+
+    <section class="chapter" id="ch-09">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 09</div>
+          <h2>九、报告定制与问题反馈</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="09-custom-feedback"></div>
+      <p>在报告大厅没找到目标客户或品类？点击导航栏 <strong>「报告定制」</strong> 提交定向需求：</p>
+      <ul>
+        <li><strong>渠道品类深度调研</strong>：填写目标销售渠道/大卖场、具体产品品类、目标国家/地区。</li>
+        <li><strong>海外企业战略洞察</strong>：填写目标企业名称、官网（选填）、主要运营市场。</li>
+        <li>提交后管理员与 AI 智能体接单，<strong>完成后通过邮件通知</strong>你的注册邮箱。</li>
+      </ul>
+      <img class="shot" src="images/custom_report.jpg" alt="出海研报定向定制" loading="lazy" />
+      <p>遇到问题或有产品建议，可点击导航栏 <strong>「问题反馈」</strong>，选择功能建议 / 体验优化 / 研报质量 / 数据纠错 / 其他问题提交。</p>
+    </section>
+
+    <section class="chapter" id="ch-10">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">LESSON 10</div>
+          <h2>十、Credits 点数与邀请好友</h2>
+        </div>
+      </div>
+      <div class="video-card" data-lesson="10-credits"></div>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Credits 收支规则">
+        <table>
+          <thead><tr><th>行为</th><th>Credits</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><th>新用户注册</th><td class="credit-plus">+500</td><td>自动到账，永久有效</td></tr>
+            <tr><th>邀请好友注册成功</th><td class="credit-plus">双方各 +100</td><td>好友通过你的专属邀请链接完成注册</td></tr>
+            <tr><th>在线阅读全站报告 / 收藏 / 笔记 / 个人图谱</th><td class="credit-free">免费</td><td>登录即可</td></tr>
+            <tr><th>下载离线 HTML 报告</th><td class="credit-minus">-10</td><td>首次扣费，同账号复下同一报告免费</td></tr>
+            <tr><th>解锁某企业全部采购联系人</th><td class="credit-minus">-5</td><td>按企业一次性解锁，永久免费复看</td></tr>
+            <tr><th>补充采购联系人（审核通过）</th><td class="credit-plus">+10 / 条</td><td>须为企业官方邮箱，无限累计</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>登录后回到首页底部「邀请好友与开启之旅」，点击 <strong>「复制专属链接」</strong> 分享给同行，好友注册成功后双方各得 <strong>+100 Credits</strong>。</p>
+    </section>
+
+    <section class="chapter accordion" id="faq" aria-labelledby="faq-heading">
+      <div class="ch-head">
+        <div>
+          <div class="ch-no">FAQ</div>
+          <h2 id="faq-heading">十一、常见问题</h2>
+        </div>
+      </div>
+      <details><summary>阅读报告要花钱吗？</summary><div class="ans">不用。登录后全站报告在线阅读完全免费，只有「下载离线 HTML」和「解锁采购联系人」消耗 Credits。</div></details>
+      <details><summary>同一份报告下载两次会扣两次吗？</summary><div class="ans">不会。同一账号同一报告只在首次下载时扣 10 Credits，后续重复下载免费。</div></details>
+      <details><summary>解锁联系人是按人收费吗？</summary><div class="ans">不是。5 Credits 一次性解锁该企业名下全部已收录联系人，之后永久免费复看。</div></details>
+      <details><summary>为什么补充的联系人没有通过审核？</summary><div class="ans">常见原因：使用了 Gmail/QQ/163 等公共免费邮箱、邮箱已在库中、或邮箱无法通过活性验证。</div></details>
+      <details><summary>个人图谱为什么是空的？</summary><div class="ans">图谱只绘制你已收藏的报告。在报告大厅点星标，或在报告详情页点「加入图谱」即可立即显示。</div></details>
+      <details><summary>定制的报告多久能完成？</summary><div class="ans">提交后由管理员与 AI 智能体接单处理，生成完成后会自动发送邮件通知到你的注册邮箱。</div></details>
+    </section>
+  </main>
+</div>
+
+<script>
+  const VIDEO_BASE = "../../marketing-pipeline/user-guide-video/out";
+  const TITLES = {
+    "00-full-course": "完整合集（1–10 课连播）",
+    "01-overview": "第 1 课 · 平台总览",
+    "02-account": "第 2 课 · 注册与登录",
+    "03-reports": "第 3 课 · 报告大厅",
+    "04-report-detail": "第 4 课 · 阅读报告详情",
+    "05-contacts": "第 5 课 · 采购联系人",
+    "06-graph": "第 6 课 · 个人图谱",
+    "07-news": "第 7 课 · 每日资讯",
+    "08-wiki": "第 8 课 · 行业百科",
+    "09-custom-feedback": "第 9 课 · 报告定制与问题反馈",
+    "10-credits": "第 10 课 · Credits 与邀请好友"
+  };
+
+  function renderVideos(orient) {
+    document.body.dataset.orient = orient;
+    document.querySelectorAll("[data-set-orient]").forEach(btn => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.setOrient === orient));
+    });
+    document.querySelectorAll(".video-card").forEach(card => {
+      const id = card.dataset.lesson;
+      const src = `${VIDEO_BASE}/${orient}/${id}.mp4`;
+      const ratioLabel = orient === "h" ? "横版 16:9 · 1080p" : "竖版 9:16 · 1080×1920";
+      card.innerHTML = `
+        <div class="video-top">
+          <div class="video-label"><span class="dot"></span>视频教程：${TITLES[id] || id}（${ratioLabel}）</div>
+          <div class="video-links"><a href="${src}" target="_blank" rel="noopener">打开视频文件 ↗</a></div>
+        </div>
+        <div class="video-wrap">
+          <video controls preload="metadata" playsinline src="${src}"></video>
+        </div>
+      `;
+    });
+  }
+
+  document.querySelectorAll("[data-set-orient]").forEach(btn => {
+    btn.addEventListener("click", () => renderVideos(btn.dataset.setOrient));
+  });
+  renderVideos("h");
+</script>
+</body>
+</html>

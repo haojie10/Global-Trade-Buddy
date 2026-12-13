@@ -259,6 +259,14 @@ export default function NodeProfilePanel({
           <strong style={{ color: 'var(--color-accent)', display: 'block', marginBottom: '6px' }}>💡 知识拓扑管理指南：</strong>
           为了保持图谱结构清晰，当前的图谱节点仅针对您<strong>已收藏</strong>的报告绘制。
           系统已在您解锁新报告时默认自动将其加入收藏。如果后续报告数量过多，您可以在列表页中取消收藏不常用的报告，它们将自动从图谱中隐藏。
+          <div style={{ marginTop: '8px' }}>
+            <Link
+              href="/guide#lesson-06-graph"
+              style={{ color: 'var(--color-accent)', fontWeight: 600, textDecoration: 'none' }}
+            >
+              ▶ 观看 1 分钟「个人图谱」视频教程 →
+            </Link>
+          </div>
         </div>
 
         {/* ✉️ 邀请裂变区域 */}

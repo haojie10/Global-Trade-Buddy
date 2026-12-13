@@ -36,6 +36,12 @@ function generateSiteMap(reports: any[], newsList: any[], wikiList: any[], lates
        <priority>0.8</priority>
        <changefreq>daily</changefreq>
      </url>
+     <url>
+       <loc>${EXTERNAL_DATA_URL}/guide</loc>
+       <lastmod>${latestDate}</lastmod>
+       <priority>0.8</priority>
+       <changefreq>weekly</changefreq>
+     </url>
      ${wikiList
        .map(({ slug, updated_at }) => {
          return `
