@@ -266,18 +266,17 @@ export default function WikiDetailPage({
           </span>
         </nav>
 
-        {/* 2. 标题区 + GEO 核心事实速览 <dl> + 3. 可选 35 秒竖屏短视频位 */}
+        {/* 2. 标题区 + 报告导读 + GEO 核心事实速览（全宽通栏） + 3. 可选 16:9 横版全景视频位 */}
         <div
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
+            flexDirection: 'column',
             gap: '24px',
-            alignItems: 'flex-start',
           }}
         >
           <header
             style={{
-              flex: '999 1 560px',
+              width: '100%',
               minWidth: 0,
               background: '#ffffff',
               border: '1px solid rgba(18, 18, 18, 0.08)',
@@ -287,6 +286,7 @@ export default function WikiDetailPage({
               display: 'flex',
               flexDirection: 'column',
               gap: '18px',
+              boxSizing: 'border-box',
             }}
           >
             {/* 维标徽章 */}
@@ -542,49 +542,65 @@ export default function WikiDetailPage({
             </div>
           </header>
 
-          {/* 3. 可选 35 秒竖屏短视频位（仅安全非空 URL 渲染） */}
+          {/* 3. 可选 16:9 横版全景市场拆解视频位（仅安全非空 URL 渲染） */}
           {safeVideoUrl && (
-            <aside
-              aria-label="35 秒行业洞察短视频"
+            <section
+              aria-label="40 秒行业全景视频拆解"
               style={{
-                flex: '1 1 280px',
-                maxWidth: '340px',
                 width: '100%',
                 background: '#0f172a',
                 borderRadius: '16px',
-                padding: '14px',
+                padding: '18px 20px',
                 color: '#ffffff',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '10px',
-                boxShadow: '0 10px 28px rgba(15, 23, 42, 0.16)',
+                gap: '12px',
+                boxShadow: '0 10px 28px rgba(15, 23, 42, 0.14)',
                 boxSizing: 'border-box',
               }}
             >
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#fb923c', letterSpacing: '0.5px' }}>
-                35 秒竖屏市场拆解
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <span style={{ fontSize: '13px', fontWeight: 700, color: '#fb923c', letterSpacing: '0.5px' }}>
+                  40 秒全景市场拆解视频
+                </span>
+                {entry.flow_data?.video_hook?.headline_opening && (
+                  <span style={{ fontSize: '13px', color: '#cbd5e1' }}>
+                    {entry.flow_data.video_hook.headline_opening}
+                  </span>
+                )}
               </div>
-              <video
-                controls
-                playsInline
-                preload="metadata"
-                poster={safeCoverUrl || undefined}
-                src={safeVideoUrl}
+              <div
                 style={{
                   width: '100%',
-                  aspectRatio: '9 / 16',
-                  maxHeight: '460px',
-                  borderRadius: '10px',
-                  background: '#020617',
-                  objectFit: 'cover',
+                  maxWidth: '960px',
+                  margin: '0 auto',
                 }}
-              />
-              {entry.flow_data?.video_hook?.headline_opening && (
-                <div style={{ fontSize: '12.5px', lineHeight: 1.5, color: '#e2e8f0' }}>
-                  {entry.flow_data.video_hook.headline_opening}
-                </div>
-              )}
-            </aside>
+              >
+                <video
+                  controls
+                  playsInline
+                  preload="metadata"
+                  poster={safeCoverUrl || undefined}
+                  src={safeVideoUrl}
+                  style={{
+                    width: '100%',
+                    aspectRatio: '16 / 9',
+                    borderRadius: '12px',
+                    background: '#020617',
+                    objectFit: 'contain',
+                    display: 'block',
+                  }}
+                />
+              </div>
+            </section>
           )}
         </div>
 
