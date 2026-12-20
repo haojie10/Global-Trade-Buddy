@@ -13,6 +13,15 @@ import Footer from '../components/Footer';
 import PromotionalBanner from '../components/PromotionalBanner';
 import MembershipTiersSection from '../components/MembershipTiersSection';
 import { EcosystemRadar, FeatureCards, KnowledgeNetwork } from '../components/HomeVisuals';
+import {
+  HOME_TIMELINE,
+  HOME_SNAP_POINTS,
+  getFeatureIndex,
+  getHeroProgress,
+  getHomeStep,
+  getSectionVisual,
+  getViewportExit,
+} from '../lib/home-scroll-timeline';
 
 const AdminPanel = dynamic(() => import('../components/AdminPanel'), { ssr: false });
 
@@ -51,6 +60,11 @@ export default function HomePage({
   const sec1Ref = useRef<HTMLDivElement>(null);
   const sec2Ref = useRef<HTMLDivElement>(null);
   const sec3Ref = useRef<HTMLDivElement>(null);
+  // 叙事滚动段（承载吸附锚点）、首屏视觉与滚动提示、会员区
+  const storyRef = useRef<HTMLDivElement>(null);
+  const heroVisualRef = useRef<HTMLDivElement>(null);
+  const scrollHintRef = useRef<HTMLDivElement>(null);
+  const membershipRef = useRef<HTMLDivElement>(null);
 
   // 第 2 幕内部活跃卡片索引 (0, 1, 2)
   const [featureActiveIndex, setFeatureActiveIndex] = useState(0);
@@ -90,135 +104,132 @@ export default function HomePage({
     }
   }, [userId]);
 
-  // 3. 滚动与 rAF 帧循环逻辑 (纯原生 DOM 驱动，极致流畅)
+  // 3. 滚动叙事：时间轴见 lib/home-scroll-timeline.ts（单位 vh），配合 CSS scroll-snap 分段吸附
+  //    - 仅在滚动/尺寸变化时启动 rAF，追平后自动停止（不再常驻每帧运行）
+  //    - 与帧率无关的阻尼插值；状态仅在变化时 setState
   useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('gtb-home-snap');
+
     const sec1 = sec1Ref.current;
     const sec2 = sec2Ref.current;
     const sec3 = sec3Ref.current;
     const viewport = viewportRef.current;
+    const heroVisual = heroVisualRef.current;
+    const scrollHint = scrollHintRef.current;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    let targetPercent = 0;
-    let currentRenderPercent = 0;
-    let animationFrameId: number;
+    let pxPerVh = window.innerHeight / 100;
+    let storyTop = 0;
+    let maxP = Infinity;
+    let target = 0;
+    let current = 0;
+    let rafId = 0;
+    let lastTs = 0;
+    let lastStep = 0;
+    let lastFeature = -1;
 
-    const renderLoop = () => {
-      // Lerp 平滑阻尼插值
-      currentRenderPercent += (targetPercent - currentRenderPercent) * 0.2;
-      const scrollPercent = Math.max(0, Math.min(1, currentRenderPercent));
+    const measure = () => {
+      const story = storyRef.current;
+      if (!story) return;
+      pxPerVh = story.offsetHeight / HOME_TIMELINE.storyLength || window.innerHeight / 100;
+      storyTop = story.offsetTop;
+    };
 
-      // 计算当前所处的全局 Step (1 ~ 4)
-      if (scrollPercent < 0.28) {
-        setCurrentStep(1);
-      } else if (scrollPercent < 0.62) {
-        setCurrentStep(2);
-        // 计算第 2 幕内部 3 个子项的切换进度
-        const sec2Progress = (scrollPercent - 0.28) / 0.34;
-        if (sec2Progress < 0.35) {
-          setFeatureActiveIndex(0);
-        } else if (sec2Progress < 0.7) {
-          setFeatureActiveIndex(1);
-        } else {
-          setFeatureActiveIndex(2);
-        }
-      } else if (scrollPercent < 0.82) {
-        setCurrentStep(3);
-      } else {
-        setCurrentStep(4);
-      }
+    const applySection = (sec: HTMLDivElement | null, p: number, range: typeof HOME_TIMELINE.act1) => {
+      if (!sec) return;
+      const { opacity, translateY } = getSectionVisual(p, range);
+      sec.style.opacity = opacity.toFixed(3);
+      sec.style.transform = `translate3d(0, ${translateY.toFixed(1)}px, 0)`;
+      sec.style.display = opacity <= 0.001 ? 'none' : 'flex';
+      sec.style.pointerEvents = opacity > 0.3 ? 'auto' : 'none';
+    };
 
-      // 文案与视图的淡入淡出及位移
-      const updateSection = (
-        sec: HTMLDivElement | null,
-        start: number,
-        activeStart: number,
-        activeEnd: number,
-        end: number
-      ) => {
-        if (!sec) return;
-        let opacity = 0;
-        let translateY = 24;
+    const applyFrame = (p: number) => {
+      const step = getHomeStep(p, maxP);
+      if (step !== lastStep) { lastStep = step; setCurrentStep(step); }
+      const feature = getFeatureIndex(p);
+      if (feature !== lastFeature) { lastFeature = feature; setFeatureActiveIndex(feature); }
 
-        if (scrollPercent >= start && scrollPercent <= end) {
-          if (scrollPercent < activeStart) {
-            // 淡入段
-            const ratio = (scrollPercent - start) / Math.max(0.01, activeStart - start);
-            opacity = ratio;
-            translateY = 24 * (1 - ratio);
-          } else if (scrollPercent >= activeStart && scrollPercent <= activeEnd) {
-            // 停留段 (100% 可见)
-            opacity = 1;
-            translateY = 0;
-          } else {
-            // 淡出段
-            const ratio = (scrollPercent - activeEnd) / Math.max(0.01, end - activeEnd);
-            opacity = 1 - ratio;
-            translateY = -24 * ratio;
-          }
-        } else if (scrollPercent > end) {
-          opacity = 0;
-          translateY = -24;
-        }
+      applySection(sec1, p, HOME_TIMELINE.act1);
+      applySection(sec2, p, HOME_TIMELINE.act2);
+      applySection(sec3, p, HOME_TIMELINE.act3);
 
-        sec.style.opacity = opacity.toString();
-        sec.style.transform = `translateY(${translateY}px)`;
-        sec.style.filter = opacity < 0.98 ? `blur(${((1 - opacity) * 6).toFixed(1)}px)` : 'none';
-        sec.style.display = opacity <= 0.001 ? 'none' : 'flex';
-        sec.style.pointerEvents = opacity > 0.3 ? 'auto' : 'none';
-      };
+      // 首屏即时反馈：一开始滚动，雷达图就轻微上移缩小、滚动提示淡出
+      const hero = getHeroProgress(p);
+      if (heroVisual) heroVisual.style.transform = `translate3d(0, ${(-hero * 18).toFixed(1)}px, 0) scale(${(1 - hero * 0.05).toFixed(4)})`;
+      if (scrollHint) scrollHint.style.opacity = Math.max(0, 1 - p / 12).toFixed(3);
 
-      // 划分前三幕文案的滚动活跃区间
-      updateSection(sec1, 0.0, 0.0, 0.20, 0.28);
-      updateSection(sec2, 0.28, 0.32, 0.56, 0.62);
-      updateSection(sec3, 0.62, 0.66, 0.78, 0.82);
-
-      // 当滚动进入第 4 幕会员与行动专区 (scrollPercent > 0.76) 时，固定视口平滑淡出并隐藏，彻底将视口交给底部完整模块
+      // 会员区从底部升起时，固定叙事层同步淡出并让出视口
       if (viewport) {
-        if (scrollPercent > 0.76) {
-          const exitRatio = Math.min(1, (scrollPercent - 0.76) / 0.06); // 0.76 ~ 0.82 平滑淡出
-          viewport.style.opacity = (1 - exitRatio).toString();
-          viewport.style.transform = `translateY(${-exitRatio * 40}px)`;
-          viewport.style.display = exitRatio >= 0.99 ? 'none' : 'flex';
-          viewport.style.pointerEvents = 'none';
-        } else {
-          viewport.style.opacity = '1';
-          viewport.style.transform = 'translateY(0px)';
-          viewport.style.display = 'flex';
-          viewport.style.pointerEvents = 'auto';
-        }
+        const exit = getViewportExit(p, maxP);
+        viewport.style.opacity = (1 - exit).toFixed(3);
+        viewport.style.transform = `translate3d(0, ${(-exit * 40).toFixed(1)}px, 0)`;
+        viewport.style.display = exit >= 0.99 ? 'none' : 'flex';
+        viewport.style.pointerEvents = exit > 0 ? 'none' : 'auto';
       }
+    };
 
-      animationFrameId = requestAnimationFrame(renderLoop);
+    const tick = (ts: number) => {
+      const dt = lastTs ? Math.min(64, ts - lastTs) : 16.67;
+      lastTs = ts;
+      const k = reduceMotion ? 1 : 1 - Math.pow(0.8, dt / 16.67);
+      current += (target - current) * k;
+      if (Math.abs(target - current) < 0.05) current = target;
+      applyFrame(current);
+      if (current !== target) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
+        lastTs = 0;
+      }
+    };
+
+    const readTarget = () => {
+      const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+      // 实时读取可滚动上限（会员区内容、字体加载后高度可能变化）
+      const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+      maxP = Math.max(0, (maxScroll - storyTop) / pxPerVh);
+      target = Math.max(0, (scrollY - storyTop) / pxPerVh);
     };
 
     const handleScroll = () => {
-      const scrollY = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
-      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      targetPercent = Math.min(1, Math.max(0, scrollY / maxScroll));
+      readTarget();
+      if (!rafId) rafId = requestAnimationFrame(tick);
     };
 
-    handleScroll();
+    const handleResize = () => {
+      measure();
+      handleScroll();
+    };
+
+    measure();
+    readTarget();
+    current = target; // 刷新/回退到页面中段时直接定位，不做插值
+    applyFrame(current);
+
     window.addEventListener('scroll', handleScroll, { passive: true });
-    animationFrameId = requestAnimationFrame(renderLoop);
+    window.addEventListener('resize', handleResize);
 
     return () => {
+      root.classList.remove('gtb-home-snap');
       window.removeEventListener('scroll', handleScroll);
-      cancelAnimationFrame(animationFrameId);
+      window.removeEventListener('resize', handleResize);
+      if (rafId) cancelAnimationFrame(rafId);
     };
   }, []);
 
   // 快速滚动至指定幕 (1: 全景, 2: 核心能力, 3: 知识库, 4: 会员方案与开启之旅)
   const scrollToStep = (stepNumber: number) => {
-    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    const targetMap: { [key: number]: number } = {
-      1: 0,
-      2: maxScroll * 0.36,
-      3: maxScroll * 0.68,
-      4: maxScroll * 1.0
-    };
-    window.scrollTo({
-      top: targetMap[stepNumber] !== undefined ? targetMap[stepNumber] : 0,
-      behavior: 'smooth'
-    });
+    let top = 0;
+    if (stepNumber === 4) {
+      top = membershipRef.current?.offsetTop ?? 0;
+    } else {
+      const point = HOME_SNAP_POINTS.find((p) => p.step === stepNumber);
+      const anchor = point ? document.getElementById(`home-snap-${point.id}`) : null;
+      top = anchor ? anchor.getBoundingClientRect().top + window.scrollY : 0;
+    }
+    window.scrollTo({ top, behavior: 'smooth' });
   };
 
   const handleCopyInvite = () => {
@@ -252,7 +263,6 @@ export default function HomePage({
     <div style={{
       background: 'transparent',
       color: 'var(--color-text)',
-      minHeight: '460vh',
       position: 'relative'
     }}>
       <Head>
@@ -331,6 +341,13 @@ export default function HomePage({
         }
         .gtb-stats b { display: block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 1.45rem; font-weight: 600; color: #1a1613; line-height: 1.1; }
         .gtb-stats span { font-size: 0.72rem; letter-spacing: 0.14em; color: #8a7d70; }
+        /* 仅首页启用：叙事段分段吸附（由 useEffect 挂载/卸载 html 类名，离开首页即失效） */
+        html.gtb-home-snap { scroll-snap-type: y mandatory; }
+        .gtb-snap-anchor {
+          position: absolute; left: 0; width: 1px; height: 1px; pointer-events: none;
+          scroll-snap-align: start; scroll-snap-stop: always;
+        }
+        .gtb-membership-snap { scroll-snap-align: start; }
         .gtb-scroll-hint { margin-top: 20px; font-size: 0.8rem; color: #8a7d70; display: inline-flex; gap: 8px; align-items: center; }
         .gtb-scroll-hint span { color: #ff641e; animation: gtbBounce 1.8s ease-in-out infinite; }
         @keyframes gtbBounce { 0%,100% { transform: translateY(0); } 50% { transform: translateY(4px); } }
@@ -396,6 +413,8 @@ export default function HomePage({
           .home-screen-right {
             padding-right: 0 !important;
             flex: 0 1 auto !important;
+            /* 列布局下右栏宽度为「收缩适应内容」，内部图表又是 width:100%，会互相依赖塌缩为 0；显式给宽度 */
+            width: 100%;
             max-width: 280px !important;
             max-height: 280px !important;
             transform: scale(0.78);
@@ -580,12 +599,14 @@ export default function HomePage({
                 </div>
               )}
 
-              <div className="gtb-scroll-hint">向下滚动，探索平台能力 <span>↓</span></div>
+              <div ref={scrollHintRef} className="gtb-scroll-hint">向下滚动，探索平台能力 <span>↓</span></div>
             </div>
 
             {/* 右侧纯视觉示意图 */}
             <div className="home-screen-right">
-              <EcosystemRadar />
+              <div ref={heroVisualRef} style={{ width: '100%', display: 'flex', justifyContent: 'center', willChange: 'transform' }}>
+                <EcosystemRadar />
+              </div>
             </div>
           </div>
 
@@ -676,12 +697,20 @@ export default function HomePage({
         </div>
       </div>
 
-      {/* 5. 开启知识之旅 & 推广期会员权益对比矩阵 + 底部权威链接 Footer */}
-      <div style={{
-        position: 'absolute',
-        bottom: 0,
-        left: 0,
-        right: 0,
+      {/* 4.5 叙事滚动段：提供滚动距离 + 吸附锚点（视觉内容在上方固定视口中渲染） */}
+      <div
+        ref={storyRef}
+        aria-hidden="true"
+        style={{ position: 'relative', height: `${HOME_TIMELINE.storyLength}vh`, pointerEvents: 'none' }}
+      >
+        {HOME_SNAP_POINTS.map((p) => (
+          <div key={p.id} id={`home-snap-${p.id}`} className="gtb-snap-anchor" style={{ top: `${p.at}vh` }} />
+        ))}
+      </div>
+
+      {/* 5. 开启知识之旅 & 推广期会员权益对比矩阵 + 底部权威链接 Footer（自然文档流，在叙事段之后） */}
+      <div ref={membershipRef} className="gtb-membership-snap" style={{
+        position: 'relative',
         width: '100%',
         zIndex: 20,
         background: 'linear-gradient(180deg, rgba(251,249,246,0) 0%, #fbf9f6 90px, #fffaf5 100%)',
