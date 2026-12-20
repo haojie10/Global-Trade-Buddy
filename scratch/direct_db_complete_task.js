@@ -6,7 +6,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 const TASK_ID = '9525d763-6d1d-44a0-816e-8cc513c7fc7c';
 
 async function main() {
-  const dbUrl = process.env.DATABASE_URL || 'postgresql://postgres:Shj553551@124.222.201.143:5432/postgres';
+  const dbUrl = process.env.DATABASE_URL;
   const client = new Client({ connectionString: dbUrl, ssl: false });
 
   try {

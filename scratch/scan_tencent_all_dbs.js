@@ -1,7 +1,9 @@
+require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
+if (!process.env.DATABASE_URL) { console.error('缺少 DATABASE_URL：请在项目根目录 .env 中配置'); process.exit(1); }
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const { Client } = require('pg');
 
-const baseConnStr = 'postgresql://postgres:Shj553551@124.222.201.143:5432';
+const baseConnStr = process.env.DATABASE_URL.replace(/\/[^/]*$/, '');
 
 async function scan() {
   const client = new Client({

@@ -1,7 +1,9 @@
+require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
+if (!process.env.DATABASE_URL) { console.error('缺少 DATABASE_URL：请在项目根目录 .env 中配置'); process.exit(1); }
 const { Pool } = require('pg');
 
 const pool = new Pool({
-  connectionString: 'postgresql://postgres:Shj553551@124.222.201.143:5432/postgres'
+  connectionString: process.env.DATABASE_URL
 });
 
 async function check() {
