@@ -40,8 +40,8 @@ h1, h2, h3, h4, h5, h6 {
 
 .float-on-hover:hover {
   transform: translateY(-6px) scale(1.01) !important;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.08), 0 0 25px rgba(46, 91, 255, 0.12) !important;
-  border-color: rgba(46, 91, 255, 0.15) !important;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.08), 0 0 24px rgba(255, 100, 30, 0.1) !important;
+  border-color: rgba(255, 100, 30, 0.18) !important;
 }
 
 .accent-glow {
@@ -49,7 +49,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .accent-glow:hover {
-  box-shadow: 0 0 20px rgba(46, 91, 255, 0.2), 0 6px 16px rgba(0, 0, 0, 0.08) !important;
+  box-shadow: 0 0 20px rgba(255, 100, 30, 0.16), 0 6px 16px rgba(0, 0, 0, 0.08) !important;
   transform: translateY(-3px) !important;
 }
 
@@ -73,7 +73,7 @@ h1, h2, h3, h4, h5, h6 {
 .water-drop-btn:hover, .sand-btn:hover {
   background: var(--color-accent);
   color: #ffffff;
-  box-shadow: 0 0 15px rgba(46, 91, 255, 0.15), 0 6px 16px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 8px 20px rgba(255, 100, 30, 0.2), 0 4px 12px rgba(0, 0, 0, 0.06);
   transform: translateY(-2px);
 }
 
@@ -262,13 +262,83 @@ h1, h2, h3, h4, h5, h6 {
   height: auto;
   display: block;
   border-radius: 8px;
-  margin: 16px 0;
+  margin: 0 0 24px 0;
+}
+
+.news-content h2,
+.news-content h3 {
+  font-size: 1.12rem;
+  font-weight: 600;
+  color: var(--color-text);
+  margin: 2rem 0 0.85rem 0;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid rgba(18, 18, 18, 0.08);
+  letter-spacing: -0.01em;
+}
+
+.news-content h4 {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--color-accent);
+  margin: 1.5rem 0 0.6rem 0;
+  letter-spacing: 0.01em;
 }
 
 .news-content p {
-  line-height: 1.65;
-  margin-bottom: 1rem;
+  line-height: 1.8;
+  margin-bottom: 1.05rem;
   color: #3c3935;
+}
+
+.news-content ul,
+.news-content ol {
+  margin: 0.75rem 0 1.4rem 0;
+  padding-left: 1.25rem;
+  color: #3c3935;
+}
+
+.news-content li {
+  line-height: 1.75;
+  margin-bottom: 0.5rem;
+}
+
+.news-content li::marker {
+  color: var(--color-accent);
+}
+
+.news-content blockquote {
+  margin: 1.75rem 0;
+  padding: 16px 20px;
+  background: rgba(255, 100, 30, 0.04);
+  border-left: 3px solid var(--color-accent);
+  border-radius: 0 8px 8px 0;
+}
+
+.news-content blockquote h4 {
+  margin-top: 0;
+}
+
+.news-content blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.news-content hr {
+  border: none;
+  border-top: 1px solid rgba(18, 18, 18, 0.08);
+  margin: 1.75rem 0;
+}
+
+.news-content a {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 100, 30, 0.45);
+  text-underline-offset: 3px;
+  transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.news-content a:hover {
+  color: var(--color-accent);
+  text-decoration-color: var(--color-accent);
 }
 
 .report-content-body table {

@@ -4,7 +4,7 @@ import Head from 'next/head';
 import Link from 'next/link';
 import pool from '../../lib/db';
 import { resolveSsrAuth } from '../../lib/ssr-auth';
-import { sanitizeHtml } from '../../lib/sanitize';
+import { sanitizeHtml, stripEmojis } from '../../lib/sanitize';
 import WatermarkContainer from '../../components/WatermarkContainer';
 import Navbar from '../../components/Navbar';
 import AuthModal from '../../components/AuthModal';
@@ -109,7 +109,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
   if (error) {
     return (
       <div style={{ padding: '50px', fontFamily: 'monospace', color: '#ff3333', background: '#fafafa', borderRadius: '8px', border: '1px solid #ffcccc', margin: '40px auto', maxWidth: '800px' }}>
-        <h2 style={{ borderBottom: '1px solid #ffcccc', paddingBottom: '10px' }}>⚠️ 服务端数据获取失败 (SSR Error)</h2>
+        <h2 style={{ borderBottom: '1px solid #ffcccc', paddingBottom: '10px' }}>服务端数据获取失败 (SSR Error)</h2>
         <p><strong>错误信息：</strong></p>
         <pre style={{ background: '#f5f5f5', padding: '15px', borderRadius: '4px', whiteSpace: 'pre-wrap' }}>{error}</pre>
       </div>
@@ -120,7 +120,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
   if (!news) {
     return (
       <div style={{ padding: '50px', fontFamily: 'monospace', color: '#ff3333', background: '#fafafa', borderRadius: '8px', border: '1px solid #ffcccc', margin: '40px auto', maxWidth: '800px', textAlign: 'center' }}>
-        <h2>⚠️ 提示</h2>
+        <h2>提示</h2>
         <p>未找到该快讯的详情数据。</p>
       </div>
     );
@@ -154,8 +154,8 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
         '<a href="$2" target="_blank" rel="noreferrer" style="color: var(--color-accent); text-decoration: underline; font-weight: 500;">$1</a>'
       );
 
-      // 3. 在 React VDOM 解析时进行白名单安全净化过滤，防止 XSS 攻击
-      const cleanHtml = sanitizeHtmlString(htmlContent);
+      // 3. 在 React VDOM 解析时进行白名单安全净化过滤，并自动剥离历史/存量正文中的 Emoji
+      const cleanHtml = stripEmojis(sanitizeHtmlString(htmlContent));
 
       // 4. 原生渲染，避免任何 html-react-parser 依赖产生的 ES Module 加载报错
       return (
@@ -166,8 +166,11 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
       );
     };
 
+    const cleanTitle = stripEmojis(news.title);
     // 提取纯文本摘要与关键词用于 SEO
-    const plainSummary = news.summary || (news.content ? news.content.replace(/<[^>]+>/g, '').replace(/[#*`~\[\]\(\)]/g, '').slice(0, 160).trim() : '');
+    const plainSummary = stripEmojis(
+      news.summary || (news.content ? news.content.replace(/<[^>]+>/g, '').replace(/[#*`~\[\]\(\)]/g, '').slice(0, 160).trim() : '')
+    );
     const keywordsList = [news.industries, news.countries, '外贸资讯', '出海热点', '全球市场动态', '海运运价', '关税政策', 'Market Graphic'].filter(Boolean).join(', ');
 
     // 提取正文首图用于 og:image
@@ -185,7 +188,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
       <WatermarkContainer text={userId ? `外贸智友 - 用户: ${nickname || userId.substring(0, 8)}` : '外贸智友 - 游客浏览模式'}>
         <Head>
           {/* 1. 基础 SEO / TDK (针对百度、搜狗、360等国内搜索引擎及谷歌) */}
-          <title>{`${news.title} | Market Graphic (外贸智友)`}</title>
+          <title>{`${cleanTitle} | Market Graphic (外贸智友)`}</title>
           <meta name="description" content={plainSummary} />
           <meta name="keywords" content={keywordsList} />
           <meta name="author" content="外贸智友 Market Graphic" />
@@ -198,16 +201,16 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
           <meta name="thumbnail" content={ogImageUrl} />
 
           {/* 3. 腾讯系 / 微信 / QQ 网页分享卡片协议 (itemprop 标准) */}
-          <meta itemProp="name" content={`${news.title} | Market Graphic (外贸智友)`} />
+          <meta itemProp="name" content={`${cleanTitle} | Market Graphic (外贸智友)`} />
           <meta itemProp="description" content={plainSummary} />
           <meta itemProp="image" content={ogImageUrl} />
 
           {/* 4. 国内主流社交平台标准 OpenGraph 协议 (微信、知乎、微博、今日头条、抖音) */}
           <meta property="og:type" content="article" />
-          <meta property="og:title" content={`${news.title} | Market Graphic (外贸智友)`} />
+          <meta property="og:title" content={`${cleanTitle} | Market Graphic (外贸智友)`} />
           <meta property="og:description" content={plainSummary} />
           <meta property="og:image" content={ogImageUrl} />
-          <meta property="og:image:alt" content={news.title} />
+          <meta property="og:image:alt" content={cleanTitle} />
           {canonicalUrl && <meta property="og:url" content={canonicalUrl} />}
           <meta property="og:site_name" content="Market Graphic (外贸智友)" />
           {news.published_at && <meta property="article:published_time" content={news.published_at} />}
@@ -216,7 +219,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
 
           {/* Twitter Card */}
           <meta name="twitter:card" content="summary_large_image" />
-          <meta name="twitter:title" content={`${news.title} | Market Graphic (外贸智友)`} />
+          <meta name="twitter:title" content={`${cleanTitle} | Market Graphic (外贸智友)`} />
           <meta name="twitter:description" content={plainSummary} />
           <meta name="twitter:image" content={ogImageUrl} />
 
@@ -227,7 +230,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
               __html: JSON.stringify({
                 '@context': 'https://ziyuan.baidu.com/contexts/cambrian.jsonld',
                 '@id': canonicalUrl || '',
-                title: news.title,
+                title: cleanTitle,
                 images: [ogImageUrl],
                 description: plainSummary,
                 pubDate: news.published_at,
@@ -239,7 +242,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({
             '@context': 'https://schema.org',
             '@type': 'NewsArticle',
-            headline: news.title,
+            headline: cleanTitle,
             description: plainSummary,
             image: [ogImageUrl],
             datePublished: news.published_at,
@@ -295,31 +298,38 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
             marginBottom: '32px'
           }}>
             {/* 标签 */}
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
               {news.industries && news.industries.split(', ').map((ind, i) => (
                 <span key={i} style={{
-                  background: 'rgba(46, 91, 255, 0.05)',
-                  color: '#2e5bff',
+                  background: 'rgba(18, 18, 18, 0.045)',
+                  color: '#3c3935',
                   padding: '4px 10px',
                   fontSize: '0.75rem',
                   fontWeight: 500,
-                  border: '1px solid rgba(46, 91, 255, 0.1)',
+                  border: '1px solid rgba(18, 18, 18, 0.08)',
                   borderRadius: 'var(--border-radius)'
                 }}>
-                  🏷️ {ind}
+                  {ind}
                 </span>
               ))}
               {news.countries && news.countries.split(', ').map((cty, i) => (
                 <span key={i} style={{
-                  background: 'rgba(255, 100, 30, 0.05)',
+                  background: 'rgba(255, 100, 30, 0.06)',
                   color: 'var(--color-accent)',
                   padding: '4px 10px',
                   fontSize: '0.75rem',
                   fontWeight: 500,
-                  border: '1px solid rgba(255, 100, 30, 0.1)',
-                  borderRadius: 'var(--border-radius)'
+                  border: '1px solid rgba(255, 100, 30, 0.16)',
+                  borderRadius: 'var(--border-radius)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px'
                 }}>
-                  🌍 {cty}
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                    <circle cx="12" cy="10" r="3" />
+                  </svg>
+                  {cty}
                 </span>
               ))}
             </div>
@@ -332,7 +342,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
               fontWeight: 400,
               letterSpacing: '-0.015em'
             }}>
-              {news.title}
+              {cleanTitle}
             </h1>
 
             <div style={{
@@ -365,12 +375,12 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
             <section style={{ marginTop: '48px' }}>
               <h3 className="font-editorial" style={{
                 fontSize: '1.1rem',
-                fontWeight: 300,
+                fontWeight: 400,
                 color: 'var(--color-text)',
                 marginBottom: '20px',
-                letterSpacing: '-0.3px'
+                letterSpacing: '-0.2px'
               }}>
-                💡 相关深度出海研报推荐
+                相关深度出海研报推荐
               </h3>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '20px' }}>
@@ -384,11 +394,12 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
                   }}>
                     <span style={{
                       fontSize: '0.75rem',
-                      color: rep.category === 'customer' ? '#10b981' : '#2e5bff',
+                      color: rep.category === 'customer' ? 'var(--color-accent)' : 'var(--color-muted)',
                       fontWeight: 600,
+                      letterSpacing: '0.04em',
                       textTransform: 'uppercase'
                     }}>
-                      {rep.category === 'customer' ? '客户洞察' : '品类分析'} • {rep.market_region}
+                      {rep.category === 'customer' ? '客户洞察' : '品类分析'} · {rep.market_region}
                     </span>
 
                     <h4 style={{
@@ -440,7 +451,7 @@ export default function NewsDetailPage({ news, relatedReports, canonicalUrl, sit
   } catch (renderError: any) {
     return (
       <div style={{ padding: '50px', fontFamily: 'monospace', color: '#ff3333', background: '#fafafa', borderRadius: '8px', border: '1px solid #ffcccc', margin: '40px auto', maxWidth: '800px' }}>
-        <h2 style={{ borderBottom: '1px solid #ffcccc', paddingBottom: '10px' }}>⚠️ 客户端/服务端渲染异常 (Render Error)</h2>
+        <h2 style={{ borderBottom: '1px solid #ffcccc', paddingBottom: '10px' }}>客户端/服务端渲染异常 (Render Error)</h2>
         <p><strong>错误信息：</strong></p>
         <pre style={{ background: '#f5f5f5', padding: '15px', borderRadius: '4px', whiteSpace: 'pre-wrap' }}>{renderError.stack || renderError.message}</pre>
       </div>

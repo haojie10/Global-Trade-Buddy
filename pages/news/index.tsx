@@ -4,6 +4,7 @@ import Head from 'next/head';
 import Link from 'next/link';
 import pool from '../../lib/db';
 import { resolveSsrAuth } from '../../lib/ssr-auth';
+import { stripEmojis } from '../../lib/sanitize';
 import { STANDARD_CATEGORIES } from '../../lib/category-mapper';
 import { isNodeInRegion } from '../../lib/region-country-mapper';
 import WatermarkContainer from '../../components/WatermarkContainer';
@@ -507,9 +508,9 @@ export default function PublicNewsPage({ newsList, industries, canonicalUrl, sit
                         {industriesArray.slice(0, 3).map((ind, i) => (
                           <span key={i} style={{
                             fontSize: '0.72rem',
-                            color: '#2e5bff',
-                            background: 'rgba(46, 91, 255, 0.05)',
-                            border: '1px solid rgba(46, 91, 255, 0.12)',
+                            color: '#3c3935',
+                            background: 'rgba(18, 18, 18, 0.045)',
+                            border: '1px solid rgba(18, 18, 18, 0.08)',
                             padding: '4px 8px',
                             borderRadius: 'var(--border-radius)',
                             fontWeight: 400
@@ -563,7 +564,7 @@ export default function PublicNewsPage({ newsList, industries, canonicalUrl, sit
                         overflow: 'hidden'
                       }}>
                         <Link href={`/news/${art.id}`} style={{ textDecoration: 'none', color: 'inherit' }}>
-                          {art.title}
+                          {stripEmojis(art.title)}
                         </Link>
                       </h2>
 
@@ -579,7 +580,7 @@ export default function PublicNewsPage({ newsList, industries, canonicalUrl, sit
                         WebkitBoxOrient: 'vertical',
                         overflow: 'hidden'
                       }}>
-                        {art.summary}
+                        {stripEmojis(art.summary)}
                       </p>
                     </div>
 

@@ -33,6 +33,24 @@ const XSS_OPTIONS: IFilterXSSOptions = {
 };
 
 /**
+ * 匹配主流 Emoji（含国旗、组合键帽、肤色修饰与 ZWJ 序列），但显式保留商标/版权符号（© ® ™）及数字标点
+ */
+const EMOJI_REGEX =
+  /(?:[0-9#*]\uFE0F?\u20E3|[\u{1F1E6}-\u{1F1FF}]{2}|(?!\u00A9|\u00AE|\u2122)[\p{Extended_Pictographic}](?:[\u{1F3FB}-\u{1F3FF}]|\uFE0F|\u200D(?!\u00A9|\u00AE|\u2122)[\p{Extended_Pictographic}])*|[\uFE0F\u20E3])/gu;
+
+/**
+ * 剥离文本或已消毒 HTML 中的 Emoji，并顺带收拢被移除后残留在标签/行首的多余空格
+ */
+export function stripEmojis(input: string): string {
+  if (!input) return '';
+  return input
+    .replace(EMOJI_REGEX, '')
+    .replace(/(<(?:h[1-6]|p|li|div|span|blockquote|strong|b|a)[^>]*>)[ \t]+/gi, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/**
  * 服务端/客户端通用的 HTML 消毒函数
  */
 export function sanitizeHtml(html: string): string {

@@ -222,7 +222,6 @@ export default function Navbar({
                       border: '1px solid rgba(255, 100, 30, 0.22)',
                     }}
                   >
-                    <span>⚡</span>
                     <b style={{ color: 'var(--color-accent)', fontWeight: 700 }}>{displayCredits}</b>
                     <span style={{ fontSize: '0.8rem', opacity: 0.78 }}>Credits</span>
                   </span>
@@ -417,7 +416,7 @@ export default function Navbar({
                   onMouseOver={(e) => (e.currentTarget.style.background = 'rgba(255, 100, 30, 0.22)')}
                   onMouseOut={(e) => (e.currentTarget.style.background = 'rgba(255, 100, 30, 0.12)')}
                 >
-                  <span>🎁 注册立送 500 Credits</span>
+                  <span>注册立送 500 Credits</span>
                 </div>
 
                 <div className="nav-user-dropdown-container">
@@ -477,7 +476,7 @@ export default function Navbar({
                           e.currentTarget.style.color = 'var(--color-text)';
                         }}
                       >
-                        🔑 登录账号
+                        登录账号
                       </button>
                       <button 
                         onClick={() => onShowAuthModal?.()}
@@ -505,7 +504,7 @@ export default function Navbar({
                           e.currentTarget.style.color = 'var(--color-text)';
                         }}
                       >
-                        ✨ 注册新账号
+                        注册新账号
                       </button>
                     </div>
                   </div>
@@ -564,7 +563,7 @@ export default function Navbar({
           {userId ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div style={{ color: 'var(--color-text)', fontSize: '1.1rem' }}>
-                ⚡ 剩余点数: <b style={{ color: 'var(--color-accent)' }}>{displayCredits}</b> Credits
+                剩余点数: <b style={{ color: 'var(--color-accent)' }}>{displayCredits}</b> Credits
               </div>
               <div style={{ color: 'var(--color-text)', fontSize: '1.1rem', fontWeight: 500 }}>
                 昵称: {nickname || userId.substring(0, 8)}
