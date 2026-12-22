@@ -29,7 +29,7 @@ def parse_args():
     parser.add_argument("--worker-name", default=f"{hostname}-Worker", help="当前 Worker 机器或实例唯一标识")
     parser.add_argument("--range", default=None, help="指定认领序号区间 (例如: 300-350)")
     parser.add_argument("--api-url", default=os.environ.get("GTB_API_URL", "https://marketgraphic.cn"), help="GTB 后端 API 地址")
-    parser.add_argument("--api-key", default=os.environ.get("AGENT_API_KEY", "automation_agent_secret"), help="Agent API Key 密钥")
+    parser.add_argument("--api-key", default=os.environ.get("GTB_API_KEY") or os.environ.get("AGENT_API_KEY"), help="Agent API Key 密钥（需主 Key）")
     parser.add_argument("--batch-name", default=None, help="指定仅认领某批次名称")
     parser.add_argument("--interval", type=int, default=5, help="完成每个任务后的休眠等待秒数 (默认 5 秒)")
     parser.add_argument("--max-tasks", type=int, default=None, help="最大连续调研任务数 (默认无限循环直到任务池为空)")

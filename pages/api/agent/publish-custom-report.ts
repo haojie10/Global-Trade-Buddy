@@ -2,15 +2,15 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { sendMail } from '../../../lib/email';
+import { requireAgentRole } from '../../../lib/agent-auth';
 
 async function handler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const agentKey = req.headers['x-agent-key'] || req.body.agent_key;
-  if (agentKey !== 'automation_agent_secret' && agentKey !== process.env.AGENT_API_KEY) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  if (!requireAgentRole(req, res, ['master'])) {
+    return;
   }
 
   const { taskId, title, category, marketRegion, summary, contentHtml } = req.body;

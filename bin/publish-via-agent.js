@@ -19,7 +19,11 @@ const postData = JSON.stringify({
   contentHtml
 });
 
-const token = process.env.AGENT_API_KEY || 'automation_agent_secret';
+const token = process.env.GTB_API_KEY || process.env.AGENT_API_KEY;
+if (!token) {
+  console.error('错误: 请先设置环境变量 GTB_API_KEY 或 AGENT_API_KEY');
+  process.exit(1);
+}
 
 const options = {
   hostname: 'localhost',

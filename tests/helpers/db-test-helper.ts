@@ -94,8 +94,30 @@ export async function cleanDatabase(client: any) {
     }
   }
 
+  // 补充检测投稿审核表是否存在
+  const submissionsTableCheck = await client.query(`
+    SELECT EXISTS (
+      SELECT FROM information_schema.tables 
+      WHERE table_schema = $1 AND table_name = 'report_submissions'
+    );
+  `, [resolvedSchema]);
+
+  if (!submissionsTableCheck.rows[0]?.exists) {
+    const subMigrationPath = path.join(
+      process.cwd(),
+      'supabase',
+      'migrations',
+      '20261222000000_report_submissions.sql'
+    );
+    if (fs.existsSync(subMigrationPath)) {
+      const subSql = fs.readFileSync(subMigrationPath, 'utf8');
+      await client.query(subSql);
+    }
+  }
+
   // 4. 重置/清空测试数据（schema 限定名，测试 schema 中不存在的表直接跳过，绝不回落到 public）
   await deleteFromTestTables(client, targetSchema, [
+    'report_submissions',
     'crm_contact_contributions',
     'report_contact_unlocks',
     'report_downloads',

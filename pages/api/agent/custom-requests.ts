@@ -2,25 +2,16 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { sendMail } from '../../../lib/email';
-
-const isProd = process.env.NODE_ENV === 'production';
-const AGENT_SECRET = process.env.AGENT_API_KEY;
+import { requireAgentRole } from '../../../lib/agent-auth';
 
 async function agentCustomRequestsHandler(
   req: NextApiRequest,
   res: NextApiResponse,
   dbClient: PoolClient
 ) {
-  // Agent 密钥校验（HTTP Header 或 Query）
-  const authKey = req.headers['x-agent-key'] || req.query.agent_key;
-  if (isProd) {
-    if (!AGENT_SECRET || authKey !== AGENT_SECRET) {
-      return res.status(401).json({ error: '未授权的 Agent 客户端访问' });
-    }
-  } else {
-    if (authKey !== (AGENT_SECRET || 'automation_agent_secret') && authKey !== 'automation_agent_secret') {
-      return res.status(401).json({ error: '未授权的 Agent 客户端访问' });
-    }
+  // 仅主 Key 可访问客户定制需求（含客户邮箱等隐私信息）
+  if (!requireAgentRole(req, res, ['master'])) {
+    return;
   }
 
   if (req.method === 'GET') {

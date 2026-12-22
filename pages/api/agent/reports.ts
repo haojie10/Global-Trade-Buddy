@@ -2,8 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { getSession } from '../../../lib/auth';
-
-const AGENT_API_KEY = process.env.AGENT_API_KEY || 'automation_agent_secret';
+import { resolveAgentRole } from '../../../lib/agent-auth';
 
 function getSearchVariants(name: string): string[] {
   const raw = name.trim();
@@ -44,12 +43,10 @@ function extractMetaFromHtml(html: string | null | undefined, name: string): str
 }
 
 async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
-  // 1. 安全校验：允许合法 Agent API Key 或已登录管理员/用户
-  const apiKeyHeader = req.headers['x-agent-api-key'] || req.headers['authorization']?.replace('Bearer ', '');
-  const apiKeyQuery = req.query.apiKey as string;
-  const isKeyValid = (apiKeyHeader === AGENT_API_KEY) || (apiKeyQuery === AGENT_API_KEY);
+  // 1. 安全校验：允许合法 Agent API Key（master/contributor）或已登录管理员/用户
+  const agentRole = resolveAgentRole(req);
 
-  if (!isKeyValid) {
+  if (!agentRole) {
     const session = getSession(req);
     if (!session) {
       return res.status(401).json({ error: '未经授权的访问，请提供有效的 Agent API Key 或登录凭证' });

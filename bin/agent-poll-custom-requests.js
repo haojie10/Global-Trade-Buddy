@@ -14,13 +14,19 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const API_BASE = process.env.GTB_API_URL || 'https://marketgraphic.cn';
-const AGENT_KEY = process.env.AGENT_API_KEY || 'automation_agent_secret';
+const AGENT_KEY = process.env.GTB_API_KEY || process.env.AGENT_API_KEY;
+if (!AGENT_KEY) {
+  console.error('[Agent Poll] 缺少环境变量 GTB_API_KEY 或 AGENT_API_KEY');
+  process.exit(1);
+}
 const POLL_INTERVAL_MS = 60 * 1000; // 每 60 秒轮询一次
 
 async function pollOnce() {
   try {
-    const fetchUrl = `${API_BASE}/api/agent/custom-requests?agent_key=${encodeURIComponent(AGENT_KEY)}&limit=3`;
-    const res = await fetch(fetchUrl);
+    const fetchUrl = `${API_BASE}/api/agent/custom-requests?limit=3`;
+    const res = await fetch(fetchUrl, {
+      headers: { 'x-agent-key': AGENT_KEY }
+    });
     if (!res.ok) {
       console.error(`[Agent Poll] HTTP 错误: ${res.status}`);
       return;

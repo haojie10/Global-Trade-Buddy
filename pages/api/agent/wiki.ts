@@ -11,6 +11,7 @@ import {
   validateMarketFlowData,
 } from '../../../lib/wiki-schema';
 import { upsertWikiEntry } from '../../../lib/wiki-service';
+import { requireAgentRole } from '../../../lib/agent-auth';
 
 // 仅允许安全位图格式，明确排除 image/svg+xml 以防止内嵌脚本 XSS
 const ALLOWED_LOGO_MIME_EXT: Record<string, string> = {
@@ -58,22 +59,8 @@ function matchesImageMagicBytes(buffer: Buffer, mime: string): boolean {
 }
 
 async function agentWikiHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
-  const authHeader = req.headers.authorization;
-  const token = (authHeader && authHeader.split(' ')[1]) || (req.headers['x-agent-key'] as string);
-  const isProd = process.env.NODE_ENV === 'production';
-  const expectedToken = process.env.AGENT_API_KEY;
-
-  if (isProd && !expectedToken) {
-    console.error('FATAL: 生产环境未配置 AGENT_API_KEY 环境变量');
-    return res.status(500).json({ error: 'Server Configuration Error' });
-  }
-
-  const isAuthValid = isProd
-    ? (Boolean(token) && token === expectedToken)
-    : (token === (expectedToken || 'automation_agent_secret') || token === 'automation_agent_secret');
-
-  if (!isAuthValid) {
-    return res.status(401).json({ error: 'Unauthorized: Invalid Agent API Key' });
+  if (!requireAgentRole(req, res, ['master'])) {
+    return;
   }
 
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {

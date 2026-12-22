@@ -1,22 +1,11 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../../lib/api-handler';
-
-function validateAgentAuth(req: NextApiRequest): boolean {
-  const authHeader = req.headers.authorization;
-  const token = (authHeader && authHeader.split(' ')[1]) || (req.headers['x-agent-key'] as string);
-  const isProd = process.env.NODE_ENV === 'production';
-  const expectedToken = process.env.AGENT_API_KEY;
-
-  if (isProd && !expectedToken) return false;
-  return isProd
-    ? (Boolean(token) && token === expectedToken)
-    : (token === (expectedToken || 'automation_agent_secret') || token === 'automation_agent_secret');
-}
+import { requireAgentRole } from '../../../../lib/agent-auth';
 
 async function completeHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
-  if (!validateAgentAuth(req)) {
-    return res.status(401).json({ error: 'Unauthorized: Invalid Agent API Key' });
+  if (!requireAgentRole(req, res, ['master'])) {
+    return;
   }
 
   const { task_id, report_id, report_url } = req.body || {};

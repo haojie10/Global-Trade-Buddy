@@ -180,9 +180,11 @@ def clean_company_name(name):
 def fetch_reports_from_api(company=None, product=None, region=None, search=None, all_reports=False):
     """请求平台 agent reports API 获取候选报告"""
     api_url = get_env_var('GTB_API_URL', 'https://marketgraphic.cn').rstrip('/')
-    api_key = get_env_var('AGENT_API_KEY', 'automation_agent_secret')
+    api_key = get_env_var('GTB_API_KEY', '') or get_env_var('AGENT_API_KEY', '')
+    if not api_key:
+        return {'error': '未配置 GTB_API_KEY 或 AGENT_API_KEY 环境变量'}
 
-    params = {'apiKey': api_key}
+    params = {}
     if company:
         params['company'] = company
     if product:

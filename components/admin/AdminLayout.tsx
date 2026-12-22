@@ -31,6 +31,7 @@ export default function AdminLayout({ children, currentPage }: AdminLayoutProps)
     { name: '💼 买手联系人', id: 'contacts', path: '/admin/contacts' },
     { name: '🔥 趋势洞察', id: 'trends', path: '/admin/trends' },
     { name: '📤 报告管理', id: 'reports', path: '/admin/reports' },
+    { name: '📥 投稿审核', id: 'submissions', path: '/admin/submissions' },
     { name: '📰 资讯管理', id: 'news', path: '/admin/news' },
     { name: '📚 行业百科', id: 'wiki', path: '/admin/wiki' },
     { name: '📨 定制与反馈', id: 'requests', path: '/admin/requests' },

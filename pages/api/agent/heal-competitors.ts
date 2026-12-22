@@ -5,6 +5,7 @@ import { extractAndNormalizeEntities, parseMetadata } from '../../../lib/entity-
 import { computeRelationsForReport, ReportEntityItem } from '../../../lib/relation-calculator';
 import { cleanCompanyName } from '../../../lib/competitor-discoverer';
 import { filterCountriesOnly } from '../../../lib/country-helpers';
+import { requireAgentRole } from '../../../lib/agent-auth';
 
 function extractMeta(html: string, name: string): string {
   const match = html.match(new RegExp(`<meta[^>]*?name=["']${name}["'][^>]*?content=(["'])([\\s\\S]*?)\\1`, 'i'));
@@ -15,18 +16,9 @@ function extractMeta(html: string, name: string): string {
 }
 
 async function healCompetitorsHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
-  // 1. 验证 Agent 凭据
-  const authHeader = req.headers.authorization;
-  const token = (authHeader && authHeader.split(' ')[1]) || (req.headers['x-agent-key'] as string);
-  const isProd = process.env.NODE_ENV === 'production';
-  const expectedToken = process.env.AGENT_API_KEY;
-
-  const isAuthValid = isProd
-    ? (Boolean(token) && token === expectedToken)
-    : (token === (expectedToken || 'automation_agent_secret') || token === 'automation_agent_secret');
-
-  if (!isAuthValid) {
-    return res.status(401).json({ error: 'Unauthorized: Invalid Agent API Key' });
+  // 1. 验证 Agent 凭据（仅主 Key 可用）
+  if (!requireAgentRole(req, res, ['master'])) {
+    return;
   }
 
   const { reportIds = [], all = false, limit = 10, action } = req.body;
