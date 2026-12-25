@@ -3,6 +3,12 @@ import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { getSession } from '../../../lib/auth';
 import { resolveAgentRole } from '../../../lib/agent-auth';
+import {
+  extractApexDomain,
+  extractDomainIfUrlLike,
+  extractHeadMeta,
+  splitAliasesMeta,
+} from '../../../lib/entity-matcher';
 
 function getSearchVariants(name: string): string[] {
   const raw = name.trim();
@@ -36,13 +42,35 @@ function getSearchVariants(name: string): string[] {
 }
 
 function extractMetaFromHtml(html: string | null | undefined, name: string): string | null {
-  if (!html) return null;
-  const match = html.match(new RegExp(`<meta[^>]*?name=["']${name}["'][^>]*?content=["']([^"']*)["']`, 'i'))
-    || html.match(new RegExp(`<meta[^>]*?content=["']([^"']*)["'][^>]*?name=["']${name}["']`, 'i'));
-  return match && match[1] ? match[1].trim() : null;
+  const val = extractHeadMeta(html, name);
+  return val || null;
 }
 
-async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
+function mergeAliases(dbAliases: unknown, reportAliases: unknown, headHtml: string | null | undefined): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  };
+
+  if (Array.isArray(reportAliases)) {
+    reportAliases.forEach(push);
+  }
+  if (Array.isArray(dbAliases)) {
+    dbAliases.forEach(push);
+  }
+  splitAliasesMeta(extractHeadMeta(headHtml, 'company_aliases')).forEach(push);
+  return result;
+}
+
+export async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   // 1. 安全校验：允许合法 Agent API Key（master/contributor）或已登录管理员/用户
   const agentRole = resolveAgentRole(req);
 
@@ -55,6 +83,7 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
 
   const {
     company,
+    website,
     product,
     region,
     search,
@@ -66,11 +95,24 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
 
   const baseUrl = process.env.SITE_URL || 'https://marketgraphic.cn';
 
-  // 场景 1: 企业研报专属查重 (通过主体公司名或别名)
-  if (company && typeof company === 'string') {
-    const companyQuery = company.trim();
-    const variants = getSearchVariants(companyQuery);
+  // 场景 1: 企业研报专属查重 (通过主体公司名、别名或官网根域名)
+  if ((company && typeof company === 'string') || (website && typeof website === 'string')) {
+    const companyQuery = typeof company === 'string' ? company.trim() : '';
+    const websiteQuery = typeof website === 'string' ? website.trim() : '';
+    const variants = companyQuery ? getSearchVariants(companyQuery) : [];
+
+    // 兼容传入独立 website 参数或 company 本身即为域名
+    const apexDomain = extractApexDomain(websiteQuery) || extractDomainIfUrlLike(companyQuery);
+    if (apexDomain && !variants.includes(apexDomain)) {
+      variants.push(apexDomain);
+    }
+
     const searchPatterns = variants.map(v => `%${v}%`);
+    const domainPattern = apexDomain ? `%${apexDomain}%` : null;
+
+    if (searchPatterns.length === 0 && !domainPattern) {
+      return res.status(200).json({ exists: false, count: 0, matched: [] });
+    }
 
     // 构建清洗后主体名称的核心模糊匹配串（如 %ISA%Traesko%），用于结果优先级精准重排序
     const cleanedRaw = companyQuery
@@ -78,43 +120,65 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
       .replace(/[\(\)\[\]（）\-—_,\.&+/\\:]/g, ' ')
       .trim()
       .replace(/\s+/g, '%');
-    const exactPattern = cleanedRaw ? `%${cleanedRaw}%` : `%${companyQuery}%`;
-    
-    // 匹配主体公司实体与报告（使用子查询去重，严格限定 category = 'customer'，防止品类报告被误查重）
+    const exactPattern = cleanedRaw ? `%${cleanedRaw}%` : (companyQuery ? `%${companyQuery}%` : (domainPattern || ''));
+
+    // 匹配主体公司实体、全局/报告级别名及官网域名（严格限定 category = 'customer'，防止品类报告被误查重）
     const companyRes = await dbClient.query(`
-      SELECT r.id, r.title, r.category, r.market_region, r.created_at, e.canonical_name AS primary_company,
-             (
-               SELECT STRING_AGG(ind.name, ', ') 
-               FROM report_industries ri 
-               JOIN industries ind ON ri.industry_id = ind.id 
-               WHERE ri.report_id = r.id
-             ) AS industry_names,
-             SUBSTRING(r.content_html, 1, 3000) AS head_html
-      FROM reports r
-      JOIN report_entities re ON r.id = re.report_id AND re.role = 'primary'
-      JOIN entities e ON re.entity_id = e.id
-      WHERE r.category = 'customer' AND r.id IN (
+      WITH matched_ids AS (
         SELECT DISTINCT r2.id
         FROM reports r2
         JOIN report_entities re2 ON r2.id = re2.report_id AND re2.role = 'primary'
         JOIN entities e2 ON re2.entity_id = e2.id
         LEFT JOIN entity_aliases ea2 ON e2.id = ea2.entity_id
+        LEFT JOIN report_entity_aliases rea2 ON r2.id = rea2.report_id AND rea2.entity_id = e2.id
         WHERE r2.category = 'customer' AND (
-          e2.canonical_name ILIKE ANY($1) 
-          OR ea2.alias_name ILIKE ANY($1) 
-          OR r2.title ILIKE ANY($1)
+          e2.canonical_name ILIKE ANY($1::text[])
+          OR ea2.alias_name ILIKE ANY($1::text[])
+          OR rea2.alias_name ILIKE ANY($1::text[])
+          OR r2.title ILIKE ANY($1::text[])
+          OR ($3::text IS NOT NULL AND (
+            COALESCE(e2.website, '') ILIKE $3
+            OR SUBSTRING(r2.content_html, 1, 6000) ILIKE $3
+          ))
         )
       )
+      SELECT r.id, r.title, r.category, r.market_region, r.created_at,
+             e.canonical_name AS primary_company,
+             e.website AS entity_website,
+             ARRAY_REMOVE(ARRAY_AGG(DISTINCT ea.alias_name), NULL) AS entity_aliases,
+             ARRAY_REMOVE(ARRAY_AGG(DISTINCT rea.alias_name), NULL) AS report_aliases,
+             (
+               SELECT STRING_AGG(ind.name, ', ')
+               FROM report_industries ri
+               JOIN industries ind ON ri.industry_id = ind.id
+               WHERE ri.report_id = r.id
+             ) AS industry_names,
+             SUBSTRING(r.content_html, 1, 6000) AS head_html
+      FROM matched_ids m
+      JOIN reports r ON r.id = m.id
+      JOIN report_entities re ON r.id = re.report_id AND re.role = 'primary'
+      JOIN entities e ON re.entity_id = e.id
+      LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
+      LEFT JOIN report_entity_aliases rea ON r.id = rea.report_id AND rea.entity_id = e.id
+      GROUP BY r.id, r.title, r.category, r.market_region, r.created_at, e.id, e.canonical_name, e.website, r.content_html
       ORDER BY (
         CASE
-          WHEN e.canonical_name ILIKE $2 THEN 0
-          WHEN r.title ILIKE $2 THEN 1
-          WHEN e.canonical_name ILIKE ANY($1) THEN 2
-          ELSE 3
+          WHEN $3::text IS NOT NULL AND (COALESCE(e.website, '') ILIKE $3 OR SUBSTRING(r.content_html, 1, 6000) ILIKE $3) THEN 0
+          WHEN e.canonical_name ILIKE $2 THEN 1
+          WHEN EXISTS (
+            SELECT 1 FROM report_entity_aliases ra_ord
+            WHERE ra_ord.report_id = r.id AND ra_ord.alias_name ILIKE $2
+          ) OR EXISTS (
+            SELECT 1 FROM entity_aliases ea_ord
+            WHERE ea_ord.entity_id = e.id AND ea_ord.alias_name ILIKE $2
+          ) THEN 2
+          WHEN r.title ILIKE $2 THEN 3
+          WHEN e.canonical_name ILIKE ANY($1::text[]) THEN 4
+          ELSE 5
         END
       ) ASC, r.created_at DESC
       LIMIT 50
-    `, [searchPatterns, exactPattern]);
+    `, [searchPatterns, exactPattern, domainPattern]);
 
     if (companyRes.rows.length > 0) {
       return res.status(200).json({
@@ -126,7 +190,9 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
           category: r.category,
           market_region: r.market_region,
           primary_company: r.primary_company,
-          website: extractMetaFromHtml(r.head_html, 'company_website'),
+          company_name: r.primary_company,
+          aliases: mergeAliases(r.entity_aliases, r.report_aliases, r.head_html),
+          website: extractMetaFromHtml(r.head_html, 'company_website') || r.entity_website || null,
           products: r.industry_names || extractMetaFromHtml(r.head_html, 'products') || null,
           created_at: new Date(r.created_at).toLocaleDateString('zh-CN'),
           url: `${baseUrl}/reports/${r.id}`
@@ -242,7 +308,7 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
   const listQuery = `
     WITH base_reports AS (
       SELECT r.id, r.title, r.category, r.market_region, r.created_at,
-             SUBSTRING(r.content_html, 1, 3000) AS head_html
+             SUBSTRING(r.content_html, 1, 6000) AS head_html
       FROM reports r
       ${whereCategory}
       ORDER BY r.created_at DESC
@@ -250,7 +316,9 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
     )
     SELECT b.id, b.title, b.category, b.market_region, b.created_at, b.head_html,
            e.canonical_name AS primary_company,
-           ARRAY_REMOVE(ARRAY_AGG(DISTINCT ea.alias_name), NULL) AS aliases,
+           e.website AS entity_website,
+           ARRAY_REMOVE(ARRAY_AGG(DISTINCT ea.alias_name), NULL) AS entity_aliases,
+           ARRAY_REMOVE(ARRAY_AGG(DISTINCT rea.alias_name), NULL) AS report_aliases,
            (
              SELECT STRING_AGG(ind.name, ', ') 
              FROM report_industries ri 
@@ -261,7 +329,8 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
     LEFT JOIN report_entities re ON b.id = re.report_id AND re.role = 'primary'
     LEFT JOIN entities e ON re.entity_id = e.id
     LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
-    GROUP BY b.id, b.title, b.category, b.market_region, b.created_at, b.head_html, e.canonical_name
+    LEFT JOIN report_entity_aliases rea ON b.id = rea.report_id AND rea.entity_id = e.id
+    GROUP BY b.id, b.title, b.category, b.market_region, b.created_at, b.head_html, e.canonical_name, e.website
     ORDER BY b.created_at DESC
   `;
 
@@ -277,8 +346,9 @@ async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, db
       category: r.category,
       market_region: r.market_region,
       primary_company: r.primary_company || null,
-      aliases: r.aliases || [],
-      website: extractMetaFromHtml(r.head_html, 'company_website'),
+      company_name: r.primary_company || null,
+      aliases: mergeAliases(r.entity_aliases, r.report_aliases, r.head_html),
+      website: extractMetaFromHtml(r.head_html, 'company_website') || r.entity_website || null,
       products: r.industry_names || extractMetaFromHtml(r.head_html, 'products') || null,
       created_at: new Date(r.created_at).toLocaleDateString('zh-CN'),
       url: `${baseUrl}/reports/${r.id}`

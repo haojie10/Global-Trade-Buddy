@@ -74,12 +74,16 @@ async function publishHandler(req: NextApiRequest, res: NextApiResponse, dbClien
   if (type === 'report') {
     const result = await publishReportInTx(dbClient, req.body);
     await dbClient.query('COMMIT');
-    await runPostPublishSideEffects(dbClient, result.sideEffects);
+    const sideEffectsResult = await runPostPublishSideEffects(dbClient, result.sideEffects);
     return res.status(200).json({
       success: true,
       id: result.id,
       type: 'report',
       ignoredCategories: result.ignoredCategories,
+      matched_competitors: sideEffectsResult.matchedCompetitors,
+      queued_competitors: sideEffectsResult.queuedCompetitors,
+      skipped_competitors: sideEffectsResult.skippedCompetitors,
+      backfilled_links_count: sideEffectsResult.backfilledLinksCount,
     });
   }
 

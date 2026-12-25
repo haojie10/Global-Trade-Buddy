@@ -4,7 +4,12 @@ import { getStandardCategory } from './category-mapper';
 import { uploadImage, cleanOrphanedImages } from './storage';
 import { filterCountriesOnly } from './country-helpers';
 import { computeRelationsForReport, ReportEntityItem } from './relation-calculator';
-import { discoverAndQueueCompetitors, cleanCompanyName } from './competitor-discoverer';
+import {
+  discoverAndQueueCompetitors,
+  cleanCompanyName,
+  type MatchedCompetitorReport,
+} from './competitor-discoverer';
+import { injectMissingCompetitorLinks } from './entity-matcher';
 
 export interface PublishReportInput {
   title: string;
@@ -19,11 +24,19 @@ export interface PostPublishSideEffects {
   finalCategory: string;
   metaCompetitors: string;
   metaCompanyName: string;
+  metaCompanyWebsite: string;
   primaryEntName: string;
   title: string;
   finalMarketRegion: string;
   oldContentHtmlForUpdate: string | null;
   cleanHtml: string;
+}
+
+export interface PostPublishSideEffectsResult {
+  matchedCompetitors: MatchedCompetitorReport[];
+  queuedCompetitors: string[];
+  skippedCompetitors: string[];
+  backfilledLinksCount: number;
 }
 
 export interface PublishReportResult {
@@ -400,6 +413,7 @@ export async function publishReportInTx(
       finalCategory,
       metaCompetitors,
       metaCompanyName,
+      metaCompanyWebsite,
       primaryEntName,
       title,
       finalMarketRegion,
@@ -410,17 +424,18 @@ export async function publishReportInTx(
 }
 
 /**
- * 事务提交后执行：竞品自动裂变与更新前孤儿图片清理（全部独立异常隔离）。
+ * 事务提交后执行：竞品三要素消歧与裂变、缺失超链接兜底替换、以及更新前孤儿图片清理（全部独立异常隔离）。
  */
 export async function runPostPublishSideEffects(
   dbClient: PoolClient,
   sideEffects: PostPublishSideEffects
-): Promise<void> {
+): Promise<PostPublishSideEffectsResult> {
   const {
     newReportId,
     finalCategory,
     metaCompetitors,
     metaCompanyName,
+    metaCompanyWebsite,
     primaryEntName,
     title,
     finalMarketRegion,
@@ -428,16 +443,59 @@ export async function runPostPublishSideEffects(
     cleanHtml,
   } = sideEffects;
 
+  const summary: PostPublishSideEffectsResult = {
+    matchedCompetitors: [],
+    queuedCompetitors: [],
+    skippedCompetitors: [],
+    backfilledLinksCount: 0,
+  };
+
   if (finalCategory === 'customer' && metaCompetitors) {
     try {
       const sourceComp = metaCompanyName || primaryEntName || title;
-      await discoverAndQueueCompetitors(
+      const discovery = await discoverAndQueueCompetitors(
         dbClient,
         metaCompetitors,
         sourceComp,
         newReportId,
-        finalMarketRegion || '全球'
+        finalMarketRegion || '全球',
+        '竞品裂变发现',
+        metaCompanyWebsite || undefined
       );
+
+      summary.matchedCompetitors = discovery.matched;
+      summary.queuedCompetitors = discovery.added;
+      summary.skippedCompetitors = discovery.skipped;
+
+      // 后端超链接兜底：若某竞品已命中既有报告但正文尚未形成超链接，自动补注并更新报告正文
+      if (discovery.matched.length > 0 && cleanHtml) {
+        const backfill = injectMissingCompetitorLinks(
+          cleanHtml,
+          discovery.matched.map(m => ({
+            competitor: m.competitor,
+            rawCompetitor: m.rawCompetitor,
+            reportId: m.reportId,
+            reportTitle: m.reportTitle,
+            reportUrl: m.reportUrl,
+          }))
+        );
+
+        if (backfill.totalInjected > 0) {
+          await dbClient.query(
+            'UPDATE reports SET content_html = $1 WHERE id = $2',
+            [backfill.html, newReportId]
+          );
+          const injectedSet = new Set(backfill.injectedReportIds);
+          summary.matchedCompetitors = discovery.matched.map(m => ({
+            ...m,
+            linkInjected: injectedSet.has(m.reportId),
+          }));
+          summary.backfilledLinksCount = backfill.totalInjected;
+          console.log(
+            `[Competitor Link Backfill] 为报告 ${newReportId} 自动补注 ${backfill.totalInjected} 处竞品超链接 (${backfill.injectedReportIds.join(', ')})`
+          );
+        }
+      }
     } catch (discErr: any) {
       console.error('[WARN] publish: 竞品自动发现处理异常 (已安全隔离):', discErr.message);
     }
@@ -448,4 +506,6 @@ export async function runPostPublishSideEffects(
       console.error('[WARN] publish: 孤儿图片清理失败:', err.message);
     });
   }
+
+  return summary;
 }
