@@ -459,6 +459,8 @@ describe('GET /api/agent/reports 别名与域名查重返回契约', () => {
 
     expect(statusCode).toBe(200);
     expect(capturedSql).toContain('report_entity_aliases');
+    expect(capturedSql).not.toMatch(/SUBSTRING\(\s*r2\.content_html/i);
+    expect(capturedSql).not.toMatch(/COALESCE\(\s*e2\.website/i);
     expect(capturedParams[2]).toBe('%rewe.de%');
     expect(body.exists).toBe(true);
     expect(body.matched).toHaveLength(1);
@@ -469,5 +471,33 @@ describe('GET /api/agent/reports 别名与域名查重返回契约', () => {
       website: 'https://www.rewe-group.com',
       aliases: ['REWE Markt', 'REWE', 'rewe.de'],
     });
+  });
+
+  it('discoverAndQueueCompetitors 的召回 SQL 禁止对 content_html 做全表 SUBSTRING 扫描或破坏 website 索引', async () => {
+    const capturedSqls: string[] = [];
+    const mockDb = {
+      query: vi.fn(async (sql: string) => {
+        capturedSqls.push(sql);
+        return { rows: [] };
+      }),
+    } as unknown as PoolClient;
+
+    await discoverAndQueueCompetitors(
+      mockDb,
+      'Acme Corp|德国|https://www.acme.de|工业设备',
+      'Other Corp',
+      '11111111-1111-1111-1111-111111111111',
+      '德国'
+    );
+
+    const candidateSql = capturedSqls.find(s => s.includes('WITH candidate_ids AS'));
+    const tasksSql = capturedSqls.find(s => s.includes('FROM research_tasks'));
+    expect(candidateSql).toBeTruthy();
+    expect(tasksSql).toBeTruthy();
+    expect(candidateSql).not.toMatch(/SUBSTRING\(\s*r2\.content_html/i);
+    expect(candidateSql).not.toMatch(/COALESCE\(\s*e2\.website/i);
+    expect(candidateSql).toContain('UNION');
+    expect(tasksSql).not.toMatch(/COALESCE\(\s*website/i);
+    expect(tasksSql).toContain('UNION');
   });
 });

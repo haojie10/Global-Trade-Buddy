@@ -123,24 +123,46 @@ export async function agentReportsHandler(req: NextApiRequest, res: NextApiRespo
     const exactPattern = cleanedRaw ? `%${cleanedRaw}%` : (companyQuery ? `%${companyQuery}%` : (domainPattern || ''));
 
     // 匹配主体公司实体、全局/报告级别名及官网域名（严格限定 category = 'customer'，防止品类报告被误查重）
+    // NOTE: 使用 UNION 分支召回并禁止在 WHERE 中扫描 content_html，确保命中 pg_trgm GIN 索引
     const companyRes = await dbClient.query(`
       WITH matched_ids AS (
-        SELECT DISTINCT r2.id
-        FROM reports r2
-        JOIN report_entities re2 ON r2.id = re2.report_id AND re2.role = 'primary'
-        JOIN entities e2 ON re2.entity_id = e2.id
-        LEFT JOIN entity_aliases ea2 ON e2.id = ea2.entity_id
-        LEFT JOIN report_entity_aliases rea2 ON r2.id = rea2.report_id AND rea2.entity_id = e2.id
-        WHERE r2.category = 'customer' AND (
-          e2.canonical_name ILIKE ANY($1::text[])
-          OR ea2.alias_name ILIKE ANY($1::text[])
-          OR rea2.alias_name ILIKE ANY($1::text[])
-          OR r2.title ILIKE ANY($1::text[])
-          OR ($3::text IS NOT NULL AND (
-            COALESCE(e2.website, '') ILIKE $3
-            OR SUBSTRING(r2.content_html, 1, 6000) ILIKE $3
-          ))
-        )
+        SELECT id FROM (
+          SELECT re2.report_id AS id
+          FROM entities e2
+          JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
+          JOIN reports r2 ON r2.id = re2.report_id
+          WHERE r2.category = 'customer'
+            AND e2.canonical_name ILIKE ANY($1::text[])
+          UNION
+          SELECT re2.report_id AS id
+          FROM entities e2
+          JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
+          JOIN reports r2 ON r2.id = re2.report_id
+          WHERE $3::text IS NOT NULL
+            AND r2.category = 'customer'
+            AND e2.website ILIKE $3
+          UNION
+          SELECT re2.report_id AS id
+          FROM entity_aliases ea2
+          JOIN report_entities re2 ON re2.entity_id = ea2.entity_id AND re2.role = 'primary'
+          JOIN reports r2 ON r2.id = re2.report_id
+          WHERE r2.category = 'customer'
+            AND ea2.alias_name ILIKE ANY($1::text[])
+          UNION
+          SELECT rea2.report_id AS id
+          FROM report_entity_aliases rea2
+          JOIN report_entities re2 ON re2.report_id = rea2.report_id AND re2.entity_id = rea2.entity_id AND re2.role = 'primary'
+          JOIN reports r2 ON r2.id = rea2.report_id
+          WHERE r2.category = 'customer'
+            AND rea2.alias_name ILIKE ANY($1::text[])
+          UNION
+          SELECT r2.id
+          FROM reports r2
+          JOIN report_entities re2 ON re2.report_id = r2.id AND re2.role = 'primary'
+          WHERE r2.category = 'customer'
+            AND r2.title ILIKE ANY($1::text[])
+        ) matched
+        LIMIT 100
       )
       SELECT r.id, r.title, r.category, r.market_region, r.created_at,
              e.canonical_name AS primary_company,
@@ -160,7 +182,7 @@ export async function agentReportsHandler(req: NextApiRequest, res: NextApiRespo
       JOIN entities e ON re.entity_id = e.id
       LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
       LEFT JOIN report_entity_aliases rea ON r.id = rea.report_id AND rea.entity_id = e.id
-      GROUP BY r.id, r.title, r.category, r.market_region, r.created_at, e.id, e.canonical_name, e.website, r.content_html
+      GROUP BY r.id, e.id
       ORDER BY (
         CASE
           WHEN $3::text IS NOT NULL AND (COALESCE(e.website, '') ILIKE $3 OR SUBSTRING(r.content_html, 1, 6000) ILIKE $3) THEN 0

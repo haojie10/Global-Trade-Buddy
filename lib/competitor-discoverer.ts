@@ -253,26 +253,50 @@ export async function discoverAndQueueCompetitors(
     let hasCrossCountryConflict = false;
 
     // 2. 宽召回 reports 中可能相关的客户报告，再用三要素判定器精准消歧
+    // NOTE: 采用 UNION 分支召回 + 结构化列（严禁在 WHERE 中对 content_html 做 SUBSTRING 全表 TOAST 解压）
+    // 配合各表的 pg_trgm GIN 索引，将查询从全库扫描降为毫秒级索引命中
     const candidateReportsRes = await dbClient.query(
       `WITH candidate_ids AS (
-         SELECT DISTINCT r2.id
-         FROM reports r2
-         LEFT JOIN report_entities re2 ON r2.id = re2.report_id AND re2.role = 'primary'
-         LEFT JOIN entities e2 ON re2.entity_id = e2.id
-         LEFT JOIN entity_aliases ea2 ON e2.id = ea2.entity_id
-         LEFT JOIN report_entity_aliases rea2 ON r2.id = rea2.report_id AND rea2.entity_id = e2.id
-         WHERE r2.category = 'customer'
-           AND r2.id <> $3::uuid
-           AND (
-             COALESCE(e2.canonical_name, '') ILIKE ANY($1::text[])
-             OR COALESCE(ea2.alias_name, '') ILIKE ANY($1::text[])
-             OR COALESCE(rea2.alias_name, '') ILIKE ANY($1::text[])
-             OR r2.title ILIKE ANY($1::text[])
-             OR ($2::text IS NOT NULL AND (
-               COALESCE(e2.website, '') ILIKE $2
-               OR SUBSTRING(r2.content_html, 1, 6000) ILIKE $2
-             ))
-           )
+         SELECT id FROM (
+           SELECT re2.report_id AS id
+           FROM entities e2
+           JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
+           JOIN reports r2 ON r2.id = re2.report_id
+           WHERE r2.category = 'customer'
+             AND r2.id <> $3::uuid
+             AND e2.canonical_name ILIKE ANY($1::text[])
+           UNION
+           SELECT re2.report_id AS id
+           FROM entities e2
+           JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
+           JOIN reports r2 ON r2.id = re2.report_id
+           WHERE $2::text IS NOT NULL
+             AND r2.category = 'customer'
+             AND r2.id <> $3::uuid
+             AND e2.website ILIKE $2
+           UNION
+           SELECT re2.report_id AS id
+           FROM entity_aliases ea2
+           JOIN report_entities re2 ON re2.entity_id = ea2.entity_id AND re2.role = 'primary'
+           JOIN reports r2 ON r2.id = re2.report_id
+           WHERE r2.category = 'customer'
+             AND r2.id <> $3::uuid
+             AND ea2.alias_name ILIKE ANY($1::text[])
+           UNION
+           SELECT rea2.report_id AS id
+           FROM report_entity_aliases rea2
+           JOIN report_entities re2 ON re2.report_id = rea2.report_id AND re2.entity_id = rea2.entity_id AND re2.role = 'primary'
+           JOIN reports r2 ON r2.id = rea2.report_id
+           WHERE r2.category = 'customer'
+             AND r2.id <> $3::uuid
+             AND rea2.alias_name ILIKE ANY($1::text[])
+           UNION
+           SELECT r2.id
+           FROM reports r2
+           WHERE r2.category = 'customer'
+             AND r2.id <> $3::uuid
+             AND r2.title ILIKE ANY($1::text[])
+         ) matched
          LIMIT 50
        )
        SELECT r.id, r.title, r.market_region,
@@ -287,7 +311,7 @@ export async function discoverAndQueueCompetitors(
        LEFT JOIN entities e ON re.entity_id = e.id
        LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
        LEFT JOIN report_entity_aliases rea ON r.id = rea.report_id AND rea.entity_id = e.id
-       GROUP BY r.id, r.title, r.market_region, e.canonical_name, e.website, r.content_html`,
+       GROUP BY r.id, e.id`,
       [namePatterns, domainPattern, sourceReportId]
     );
 
@@ -332,11 +356,18 @@ export async function discoverAndQueueCompetitors(
     }
 
     // 3. 宽召回 research_tasks 任务池，按同国同主体/同域名三要素精准防重
+    // NOTE: 拆分为 UNION 避免 OR + COALESCE 导致无法命中 pg_trgm GIN 索引
     const candidateTasksRes = await dbClient.query(
       `SELECT id, seq_no, company_name, country, website, status
-       FROM research_tasks
-       WHERE company_name ILIKE ANY($1::text[])
-          OR ($2::text IS NOT NULL AND COALESCE(website, '') ILIKE $2)
+       FROM (
+         SELECT id, seq_no, company_name, country, website, status
+         FROM research_tasks
+         WHERE company_name ILIKE ANY($1::text[])
+         UNION
+         SELECT id, seq_no, company_name, country, website, status
+         FROM research_tasks
+         WHERE $2::text IS NOT NULL AND website ILIKE $2
+       ) t
        ORDER BY seq_no ASC
        LIMIT 50`,
       [namePatterns, domainPattern]

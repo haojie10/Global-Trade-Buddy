@@ -13,7 +13,7 @@ const globalWithPool = global as typeof globalThis & {
 if (process.env.NODE_ENV === 'production') {
   pool = new Pool({
     connectionString,
-    max: 5,                  // 生产环境下设置适当的最大连接数，避免占用过多服务器资源
+    max: 15,                 // 生产环境适当放大连接池，避免后台批处理/Agent 请求饿死前台与管理后台
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
     ssl: undefined,
