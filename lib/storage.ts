@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import COS from 'cos-nodejs-sdk-v5';
 
 /**
@@ -12,7 +13,108 @@ import COS from 'cos-nodejs-sdk-v5';
  *   COS_DOMAIN        可选，存储访问/EdgeOne加速域名，例：https://marketgraphic-image-1302276463.cos.ap-shanghai.myqcloud.com
  */
 
+const CONTENT_ADDRESSED_PREFIX = 'img_sha256_';
+const MAX_UPLOADED_KEY_CACHE = 10_000;
+
 let cosInstance: COS | null = null;
+const knownUploadedKeys = new Set<string>();
+
+function rememberUploadedKey(key: string): void {
+  if (knownUploadedKeys.has(key)) return;
+  if (knownUploadedKeys.size >= MAX_UPLOADED_KEY_CACHE) {
+    const oldest = knownUploadedKeys.values().next().value;
+    if (oldest) knownUploadedKeys.delete(oldest);
+  }
+  knownUploadedKeys.add(key);
+}
+
+export function clearUploadedKeyCache(): void {
+  knownUploadedKeys.clear();
+}
+
+/**
+ * 基于图片内容 SHA-256 生成确定性文件名（内容寻址），避免相同 Logo/配图被重复上传。
+ */
+export function buildContentAddressedFileName(buffer: Buffer, mime: string): string {
+  const rawSub = (mime.split('/')[1] || 'png').split('+')[0].toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 32);
+  return `${CONTENT_ADDRESSED_PREFIX}${hash}.${rawSub}`;
+}
+
+export function isContentAddressedFile(fileName: string): boolean {
+  return fileName.startsWith(CONTENT_ADDRESSED_PREFIX);
+}
+
+/**
+ * 过滤掉内容寻址的共享文件，仅放行旧版单次上传的随机文件名做即时删除；
+ * 共享文件可能同时被多篇报告引用，统一交由全局 Mark-and-Sweep COS GC 回收，杜绝误删。
+ */
+export function filterDeletableLegacyFiles(fileNames: string[]): string[] {
+  return fileNames.filter(f => !isContentAddressedFile(f));
+}
+
+export interface CosUploadClientLike {
+  headObject: (
+    params: { Bucket: string; Region: string; Key: string },
+    callback: (err: any, data?: any) => void
+  ) => void;
+  putObject: (
+    params: { Bucket: string; Region: string; Key: string; Body: Buffer; ContentType: string },
+    callback: (err: any, data?: any) => void
+  ) => void;
+}
+
+export async function uploadImageWithCosClient(
+  cos: CosUploadClientLike,
+  Bucket: string,
+  Region: string,
+  buffer: Buffer,
+  mime: string,
+  cosDomain?: string
+): Promise<string> {
+  const fileName = buildContentAddressedFileName(buffer, mime);
+  const cloudPath = `report-images/${fileName}`;
+  const domain = cosDomain
+    ? cosDomain.replace(/\/$/, '')
+    : `https://${Bucket}.cos.${Region}.myqcloud.com`;
+  const url = `${domain}/${cloudPath}`;
+
+  if (knownUploadedKeys.has(cloudPath)) {
+    return url;
+  }
+
+  // 先探测对象是否已在 COS 中存在；若存在则直接复用，跳过重复上传
+  const alreadyExists = await new Promise<boolean>((resolve) => {
+    cos.headObject({ Bucket, Region, Key: cloudPath }, (err) => {
+      resolve(!err);
+    });
+  });
+
+  if (alreadyExists) {
+    rememberUploadedKey(cloudPath);
+    return url;
+  }
+
+  return new Promise((resolve, reject) => {
+    cos.putObject(
+      {
+        Bucket,
+        Region,
+        Key: cloudPath,
+        Body: buffer,
+        ContentType: mime,
+      },
+      (err) => {
+        if (err) {
+          console.error('[COS] 上传图片失败:', err);
+          return reject(new Error(`COS 上传失败: ${err.message || JSON.stringify(err)}`));
+        }
+        rememberUploadedKey(cloudPath);
+        resolve(url);
+      }
+    );
+  });
+}
 
 function cosEnabled(): boolean {
   return Boolean(process.env.COS_BUCKET && process.env.COS_REGION);
@@ -33,14 +135,15 @@ function getCOSInstance(): COS {
 
 
 
-/** 删除 COS 文件（每批 100） */
+/** 删除 COS 文件（仅限非内容寻址的旧版独占文件，避免误删跨报告共享图片） */
 async function deleteCOSFiles(fileNames: string[]): Promise<void> {
-  if (!cosEnabled() || fileNames.length === 0) return;
+  const safeToDelete = filterDeletableLegacyFiles(fileNames);
+  if (!cosEnabled() || safeToDelete.length === 0) return;
   const Bucket = process.env.COS_BUCKET!;
   const Region = process.env.COS_REGION!;
   const cos = getCOSInstance();
 
-  const Objects = fileNames.map(f => ({ Key: `report-images/${f}` }));
+  const Objects = safeToDelete.map(f => ({ Key: `report-images/${f}` }));
 
   return new Promise((resolve) => {
     cos.deleteMultipleObject(
@@ -49,11 +152,11 @@ async function deleteCOSFiles(fileNames: string[]): Promise<void> {
         Region,
         Objects,
       },
-      (err, data) => {
+      (err) => {
         if (err) {
           console.error('[WARN] COS 删除批量文件失败:', err);
         } else {
-          console.log(`[INFO] COS 已成功删除 ${fileNames.length} 张图片`);
+          console.log(`[INFO] COS 已成功删除 ${safeToDelete.length} 张图片`);
         }
         resolve();
       }
@@ -63,48 +166,26 @@ async function deleteCOSFiles(fileNames: string[]): Promise<void> {
 
 
 export async function uploadImage(buffer: Buffer, mime: string): Promise<string> {
-  const ext = mime.split('/')[1] || 'png';
-  const fileName = `img_${Date.now()}_${Math.floor(Math.random() * 1000)}.${ext}`;
-  const cloudPath = `report-images/${fileName}`;
-
-  // 1. 优先上传到 腾讯云 COS 对象存储
+  // 1. 优先上传到 腾讯云 COS 对象存储（按内容哈希自动去重）
   if (cosEnabled()) {
     const Bucket = process.env.COS_BUCKET!;
     const Region = process.env.COS_REGION!;
     const cos = getCOSInstance();
-
-    return new Promise((resolve, reject) => {
-      cos.putObject(
-        {
-          Bucket,
-          Region,
-          Key: cloudPath,
-          Body: buffer,
-          ContentType: mime,
-        },
-        (err, data) => {
-          if (err) {
-            console.error('[COS] 上传图片失败:', err);
-            return reject(new Error(`COS 上传失败: ${err.message || JSON.stringify(err)}`));
-          }
-          const domain = process.env.COS_DOMAIN
-            ? process.env.COS_DOMAIN.replace(/\/$/, '')
-            : `https://${Bucket}.cos.${Region}.myqcloud.com`;
-          const url = `${domain}/${cloudPath}`;
-          resolve(url);
-        }
-      );
-    });
+    return uploadImageWithCosClient(cos, Bucket, Region, buffer, mime, process.env.COS_DOMAIN);
   }
 
-  // 2. 本地开发降级方案：仅当未配置云存储时启用
+  // 2. 本地开发降级方案：仅当未配置云存储时启用（同样按内容哈希去重）
   const fs = require('fs');
   const path = require('path');
+  const fileName = buildContentAddressedFileName(buffer, mime);
   const uploadDir = path.join(process.cwd(), 'public', 'uploads');
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
-  fs.writeFileSync(path.join(uploadDir, fileName), buffer);
+  const localPath = path.join(uploadDir, fileName);
+  if (!fs.existsSync(localPath)) {
+    fs.writeFileSync(localPath, buffer);
+  }
   return `/uploads/${fileName}`;
 }
 
@@ -160,7 +241,7 @@ export async function deleteImagesFromContent(contentHtml: string): Promise<void
 
   if (localFiles.length > 0) {
     const uploadDir = path.join(process.cwd(), 'public', 'uploads');
-    for (const fileName of localFiles) {
+    for (const fileName of filterDeletableLegacyFiles(localFiles)) {
       try {
         const filePath = path.join(uploadDir, fileName);
         if (fs.existsSync(filePath)) {
