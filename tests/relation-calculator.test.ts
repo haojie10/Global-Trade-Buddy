@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isSameMarket,
   computeRelationsForReport,
+  recalculateAllRelations,
   ReportEntityItem,
 } from '../lib/relation-calculator';
 
@@ -90,15 +91,28 @@ function createMockDbClient(reports: MockReport[]) {
       return { rows };
     }
 
-    // 写入 relations 表
+    // 写入 relations 表（兼容单条 VALUES 与 UNNEST 批量数组写入）
     if (normalized.startsWith('INSERT INTO relations')) {
-      inserted.push({
-        report_id_a: params[0],
-        report_id_b: params[1],
-        relation_key: params[2],
-        market_region: params[3],
-        relation_type: params[4],
-      });
+      if (Array.isArray(params[0])) {
+        const [colA, colB, colKey, colRegion, colType] = params;
+        for (let i = 0; i < colA.length; i++) {
+          inserted.push({
+            report_id_a: colA[i],
+            report_id_b: colB[i],
+            relation_key: colKey[i],
+            market_region: colRegion[i],
+            relation_type: colType[i],
+          });
+        }
+      } else {
+        inserted.push({
+          report_id_a: params[0],
+          report_id_b: params[1],
+          relation_key: params[2],
+          market_region: params[3],
+          relation_type: params[4],
+        });
+      }
       return { rows: [] };
     }
 
@@ -629,5 +643,273 @@ describe('computeRelationsForReport - 公司 vs 品类 & 品类 vs 品类', () =
     expect(res).toHaveLength(1);
     expect(res[0].relation_type).toBe('supplier');
     expect(res[0].market_region).toBe('跨国');
+  });
+});
+
+describe('recalculateAllRelations - 内存批算与批量写入性能及正确性', () => {
+  it('全量重算应只查一次全库数据并批量写入，避免 N+1 查询与逐条 INSERT', async () => {
+    const reports: MockReport[] = [
+      {
+        id: 'r1',
+        title: 'Alpha DE',
+        category: 'customer',
+        market_region: '德国',
+        countries: ['德国'],
+        primary_entity_id: 'e1',
+        primary_name: 'Alpha DE',
+        entities: [
+          { entity_id: 'e1', role: 'primary', canonical_name: 'Alpha DE', entity_type: 'company' },
+          { entity_id: 'e2', role: 'competitor', canonical_name: 'Beta DE', entity_type: 'competitor' },
+          { entity_id: 'e-chan', role: 'channel', canonical_name: 'OBI', entity_type: 'channel' },
+        ],
+      },
+      {
+        id: 'r2',
+        title: 'Beta DE',
+        category: 'customer',
+        market_region: '德国',
+        countries: ['德国'],
+        primary_entity_id: 'e2',
+        primary_name: 'Beta DE',
+        entities: [
+          { entity_id: 'e2', role: 'primary', canonical_name: 'Beta DE', entity_type: 'company' },
+          { entity_id: 'e-chan', role: 'channel', canonical_name: 'OBI', entity_type: 'channel' },
+        ],
+      },
+      {
+        id: 'r3',
+        title: 'CN Factory',
+        category: 'customer',
+        market_region: '中国',
+        countries: ['中国'],
+        primary_entity_id: 'e3',
+        primary_name: 'CN Factory',
+        entities: [
+          { entity_id: 'e3', role: 'primary', canonical_name: 'CN Factory', entity_type: 'company' },
+          { entity_id: 'e1', role: 'customer', canonical_name: 'Alpha DE', entity_type: 'company' },
+        ],
+      },
+      {
+        id: 'r4',
+        title: 'Global No Country',
+        category: 'customer',
+        market_region: '全球',
+        countries: [],
+        primary_entity_id: 'e4',
+        primary_name: 'Global No Country',
+        entities: [
+          { entity_id: 'e4', role: 'primary', canonical_name: 'Global No Country', entity_type: 'company' },
+          { entity_id: 'e-chan', role: 'channel', canonical_name: 'OBI', entity_type: 'channel' },
+        ],
+      },
+      {
+        id: 'r5',
+        title: '德国五金品类',
+        category: 'product',
+        market_region: '德国',
+        countries: ['德国'],
+        primary_entity_id: 'e-prod',
+        primary_name: '五金工具',
+        entities: [
+          { entity_id: 'e-prod', role: 'primary', canonical_name: '五金工具', entity_type: 'product' },
+          { entity_id: 'e1', role: 'supplier', canonical_name: 'Alpha DE', entity_type: 'company' },
+        ],
+      },
+    ];
+
+    let totalQueryCalls = 0;
+    let insertQueryCalls = 0;
+    const insertedRows: InsertedRelation[] = [];
+
+    const dbClient = {
+      query: async (sql: string, params: any[] = []) => {
+        totalQueryCalls++;
+        const norm = sql.replace(/\s+/g, ' ').trim();
+
+        if (norm === 'BEGIN' || norm === 'COMMIT' || norm === 'ROLLBACK') {
+          return { rows: [] };
+        }
+        if (norm.startsWith('TRUNCATE TABLE relations')) {
+          insertedRows.length = 0;
+          return { rows: [] };
+        }
+        if (norm.startsWith('DELETE FROM relations')) {
+          return { rows: [] };
+        }
+        if (norm.includes('FROM reports r') && !norm.includes('WHERE r.id != $1')) {
+          return {
+            rows: reports.map(r => ({
+              id: r.id,
+              category: r.category,
+              market_region: r.market_region,
+              primary_entity_id: r.primary_entity_id,
+              primary_name: r.primary_name,
+              countries: r.countries || [],
+            })),
+          };
+        }
+        if (norm.includes('FROM reports r') && norm.includes('WHERE r.id != $1')) {
+          const targetId = params[0];
+          return {
+            rows: reports
+              .filter(r => r.id !== targetId)
+              .map(r => ({
+                b_report_id: r.id,
+                b_title: r.title,
+                b_category: r.category,
+                b_market_region: r.market_region,
+                b_countries: r.countries || [],
+                b_primary_id: r.primary_entity_id,
+                b_primary_name: r.primary_name,
+              })),
+          };
+        }
+        if (norm.includes('FROM report_countries rc')) {
+          const rows: any[] = [];
+          for (const r of reports) {
+            for (const c of r.countries || []) {
+              rows.push({ report_id: r.id, name: c });
+            }
+          }
+          return { rows };
+        }
+        if (norm.includes('FROM report_entities re')) {
+          const ids: string[] = params[0] || [];
+          const rows: any[] = [];
+          for (const r of reports) {
+            if (ids.length === 0 || ids.includes(r.id)) {
+              for (const ent of r.entities) {
+                rows.push({
+                  report_id: r.id,
+                  entity_id: ent.entity_id,
+                  role: ent.role,
+                  canonical_name: ent.canonical_name,
+                  entity_type: ent.entity_type || 'company',
+                });
+              }
+            }
+          }
+          return { rows };
+        }
+        if (norm.startsWith('INSERT INTO relations')) {
+          insertQueryCalls++;
+          if (Array.isArray(params[0])) {
+            const [colA, colB, colKey, colRegion, colType] = params;
+            for (let i = 0; i < colA.length; i++) {
+              insertedRows.push({
+                report_id_a: colA[i],
+                report_id_b: colB[i],
+                relation_key: colKey[i],
+                market_region: colRegion[i],
+                relation_type: colType[i],
+              });
+            }
+          } else {
+            for (let i = 0; i < params.length; i += 5) {
+              insertedRows.push({
+                report_id_a: params[i],
+                report_id_b: params[i + 1],
+                relation_key: params[i + 2],
+                market_region: params[i + 3],
+                relation_type: params[i + 4],
+              });
+            }
+          }
+          return { rows: [] };
+        }
+        if (norm.startsWith('SELECT COUNT')) {
+          return { rows: [{ count: insertedRows.length }] };
+        }
+        throw new Error(`Unexpected SQL in recalculateAllRelations mock: ${norm}`);
+      },
+    } as any;
+
+    const result = await recalculateAllRelations(dbClient);
+
+    expect(result.totalReports).toBe(5);
+    // 期望生成 3 条准确连线：r1-r2 competitor、r3->r1 跨国显式 supplier、r1->r5 operation；r4(全球) 0 条
+    expect(result.totalRelations).toBe(3);
+    expect(insertedRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ report_id_a: 'r1', report_id_b: 'r2', relation_type: 'competitor', market_region: '德国' }),
+        expect.objectContaining({ report_id_a: 'r3', report_id_b: 'r1', relation_type: 'supplier' }),
+        expect.objectContaining({ report_id_a: 'r1', report_id_b: 'r5', relation_type: 'operation', market_region: '德国' }),
+      ])
+    );
+
+    // 关键性能断言：全量重算必须是常量级 SQL 次数（<= 10 次），且批量 INSERT（仅 1 次）
+    expect(insertQueryCalls).toBe(1);
+    expect(totalQueryCalls).toBeLessThanOrEqual(10);
+  });
+
+  it('20,000 篇报告规模下，倒排索引批算应在 2 秒内完成内存计算与分批入库', async () => {
+    const N = 20000;
+    const countryPool = ['德国', '美国', '英国', '法国', '意大利', '西班牙', '日本', '韩国', '澳大利亚', '加拿大'];
+    const rawReports: any[] = [];
+    const rawCountries: any[] = [];
+    const rawEntities: any[] = [];
+
+    for (let i = 0; i < N; i++) {
+      const id = `rep-${i}`;
+      const entId = `ent-${i}`;
+      const country = countryPool[i % countryPool.length];
+      rawReports.push({
+        id,
+        category: 'customer',
+        market_region: country,
+        primary_entity_id: entId,
+        primary_name: `Company ${i}`,
+      });
+      rawCountries.push({ report_id: id, name: country });
+      rawEntities.push({
+        report_id: id,
+        entity_id: entId,
+        role: 'primary',
+        canonical_name: `Company ${i}`,
+        entity_type: 'company',
+      });
+      // 每 10 篇共享 1 个同国小渠道（产生可控真实渠道边），且每隔 1 篇互标竞品
+      const chanBucket = Math.floor(i / 50);
+      rawEntities.push({
+        report_id: id,
+        entity_id: `chan-${chanBucket}`,
+        role: 'channel',
+        canonical_name: `Channel ${chanBucket}`,
+        entity_type: 'channel',
+      });
+      if (i + 10 < N) {
+        rawEntities.push({
+          report_id: id,
+          entity_id: `ent-${i + 10}`,
+          role: 'competitor',
+          canonical_name: `Company ${i + 10}`,
+          entity_type: 'competitor',
+        });
+      }
+    }
+
+    let insertBatches = 0;
+    const dbClient = {
+      query: async (sql: string) => {
+        const norm = sql.replace(/\s+/g, ' ').trim();
+        if (norm.includes('FROM reports r')) return { rows: rawReports };
+        if (norm.includes('FROM report_countries rc')) return { rows: rawCountries };
+        if (norm.includes('FROM report_entities re')) return { rows: rawEntities };
+        if (norm.startsWith('INSERT INTO relations')) {
+          insertBatches++;
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+    } as any;
+
+    const start = Date.now();
+    const res = await recalculateAllRelations(dbClient);
+    const elapsedMs = Date.now() - start;
+
+    expect(res.totalReports).toBe(N);
+    expect(res.totalRelations).toBeGreaterThan(20000);
+    expect(insertBatches).toBeGreaterThanOrEqual(4);
+    expect(elapsedMs).toBeLessThan(2000);
   });
 });
