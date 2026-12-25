@@ -1,4 +1,10 @@
 import { ADMIN_STANDARD_COUNTRIES, normalizeRegionName } from './region-country-mapper';
+import {
+  decodeHtmlEntities,
+  escapeRegex,
+  parseSearchIntent,
+  type ParsedSearchToken,
+} from './report-search-intent';
 import type { PlatformReport } from '../components/ReportList';
 
 export const REPORTS_DEFAULT_PAGE_SIZE = 20;
@@ -26,6 +32,17 @@ export interface ReportsPageResult {
   page: number;
   pageSize: number;
   hasMore: boolean;
+}
+
+export interface BuiltReportsQuery {
+  fromSql: string;
+  whereSql: string;
+  orderBySql: string;
+  /** WHERE 子句绑定的参数（供 COUNT(*) 与列表查询共用） */
+  params: any[];
+  /** ORDER BY 相关性打分追加的参数（仅列表查询使用，索引紧跟 params 之后） */
+  orderParams: any[];
+  hasFilters: boolean;
 }
 
 type Queryable = { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> };
@@ -66,30 +83,162 @@ export function getRegionTokens(targetRegion: string): string[] {
   return Array.from(tokens);
 }
 
+/** PostgreSQL 紧凑归一表达式（去空白、连字符、标点，对齐 normalizeCompact） */
+function pgCompact(expr: string): string {
+  return `regexp_replace(lower(COALESCE(${expr}, '')), '[[:space:]\\-_.''’&/()（）]+', '', 'g')`;
+}
+
+/** 构造带多正则 OR 匹配的 SQL 片段并压入参数 */
+function buildRegexOrSql(
+  targetExpr: string,
+  patterns: string[],
+  paramBucket: any[],
+  nextIdx: () => number
+): string {
+  const parts = patterns.map((pat) => {
+    const pIdx = nextIdx();
+    paramBucket.push(pat);
+    return `${targetExpr} ~* $${pIdx}`;
+  });
+  return parts.length === 1 ? parts[0] : `(${parts.join(' OR ')})`;
+}
+
+/** 构造单个 token 在 r.title 上的防误伤匹配表达式 */
+function buildTokenTitleMatchSql(
+  token: ParsedSearchToken,
+  paramBucket: any[],
+  nextIdx: () => number
+): string {
+  let titleExpr = 'r.title';
+  if (token.negativePhrases.length > 0) {
+    const negIdx = nextIdx();
+    paramBucket.push(token.negativePhrases.map(escapeRegex).join('|'));
+    titleExpr = `regexp_replace(r.title, $${negIdx}, ' ', 'gi')`;
+  }
+  return buildRegexOrSql(titleExpr, token.regexPatterns, paramBucket, nextIdx);
+}
+
+/** 构造前缀词边界正则（确保 target 命中 Target Australia 但不命中 Targetti） */
+function buildPrefixWordRegex(variants: string[]): string {
+  const branches = variants
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean)
+    .map((v) => {
+      const escaped = escapeRegex(v)
+        .replace(/&/g, '(?:&|&amp;)')
+        .replace(/'/g, "(?:'|&#x27;|&#39;)");
+      return /[a-z0-9]$/.test(v) ? `${escaped}(?:[^a-z0-9]|$)` : escaped;
+    });
+  return `^(?:${branches.join('|')})`;
+}
+
 /**
- * 构建参数化的 reports WHERE 子句，杜绝 SQL 注入
+ * 构建参数化的 reports FROM / WHERE / ORDER BY 子句：
+ * - 彻底不检索摘要 summary，也不检索非主体关系实体（channel/competitor/supplier）
+ * - 搜索产品/行业词（且无公司词、未显式选 customer）时自动锁定 category='product'
+ * - 有搜索词时启用分层相关性打分排序：公司本尊(100) > 子公司前缀(85) > 产品标题(75) > 客户标题(65) > 渠道品类(60) > 品类行业大类(30)
  */
-export function buildReportsWhereClause(filters: ReportsFilterInput): {
-  whereSql: string;
-  params: any[];
-  hasFilters: boolean;
-} {
+export function buildReportsWhereClause(filters: ReportsFilterInput): BuiltReportsQuery {
   const clauses: string[] = [];
   const params: any[] = [];
+  const orderParams: any[] = [];
   let idx = 1;
+  const nextWhereIdx = () => idx++;
 
-  const q = (filters.q || '').trim();
-  if (q) {
-    clauses.push(`(r.title ILIKE $${idx} OR r.summary ILIKE $${idx})`);
-    params.push(`%${q}%`);
-    idx++;
+  const rawCategory = (filters.category || 'All').trim();
+  const intent = parseSearchIntent(filters.q || '', rawCategory);
+  const hasSearch = intent.tokens.length > 0;
+
+  const fromSql = hasSearch
+    ? 'FROM reports r LEFT JOIN entities pe ON r.primary_entity_id = pe.id'
+    : 'FROM reports r';
+
+  // 记录非地区主题 token 在标题中的匹配表达式（供 ORDER BY 判断品类标题直连命中）
+  const themeTitleMatchTokens: ParsedSearchToken[] = [];
+
+  if (hasSearch) {
+    if (intent.autoCategoryLock === 'product') {
+      clauses.push(`r.category = 'product'`);
+    }
+
+    for (const token of intent.tokens) {
+      if (token.kind === 'region') {
+        const regIdx = nextWhereIdx();
+        params.push(token.regionTokens);
+        const titleHit = buildTokenTitleMatchSql(token, params, nextWhereIdx);
+        clauses.push(
+          `(EXISTS (
+            SELECT 1
+            FROM unnest(string_to_array(COALESCE(r.market_region, ''), ',')) AS seg
+            WHERE btrim(seg) = ANY($${regIdx}::text[])
+          ) OR ${titleHit})`
+        );
+        continue;
+      }
+
+      themeTitleMatchTokens.push(token);
+
+      if (token.kind === 'industry') {
+        const titleHit = buildTokenTitleMatchSql(token, params, nextWhereIdx);
+        const indIdx = nextWhereIdx();
+        params.push(token.matchedIndustries);
+        clauses.push(
+          `(${titleHit} OR (r.category = 'product' AND EXISTS (
+            SELECT 1
+            FROM report_industries ri
+            JOIN industries ind ON ind.id = ri.industry_id
+            WHERE ri.report_id = r.id AND ind.name = ANY($${indIdx}::text[])
+          )))`
+        );
+        continue;
+      }
+
+      if (token.kind === 'product') {
+        const titleHit = buildTokenTitleMatchSql(token, params, nextWhereIdx);
+        clauses.push(titleHit);
+        continue;
+      }
+
+      // general（公司/品牌词）：只匹配标题、主实体、主实体别称，绝不查摘要与非主体渠道实体
+      const titleHit = buildTokenTitleMatchSql(token, params, nextWhereIdx);
+      const primaryRegexHit = buildRegexOrSql(
+        `COALESCE(pe.canonical_name, '')`,
+        token.regexPatterns,
+        params,
+        nextWhereIdx
+      );
+      const aliasRegexHit = buildRegexOrSql(
+        `COALESCE(ea.alias_name, '')`,
+        token.regexPatterns,
+        params,
+        nextWhereIdx
+      );
+
+      const compactList = token.compactVariants.filter((c) => c.length >= 2);
+      let primaryCompactClause = '';
+      let aliasCompactClause = '';
+      if (compactList.length > 0) {
+        const cIdx = nextWhereIdx();
+        params.push(compactList);
+        primaryCompactClause = ` OR ${pgCompact('pe.canonical_name')} = ANY($${cIdx}::text[])`;
+        aliasCompactClause = ` OR ${pgCompact('ea.alias_name')} = ANY($${cIdx}::text[])`;
+      }
+
+      clauses.push(
+        `(${titleHit} OR (r.category = 'customer' AND (${primaryRegexHit}${primaryCompactClause} OR EXISTS (
+          SELECT 1
+          FROM entity_aliases ea
+          WHERE ea.entity_id = r.primary_entity_id
+            AND (${aliasRegexHit}${aliasCompactClause})
+        ))))`
+      );
+    }
   }
 
-  const category = (filters.category || 'All').trim();
-  if (category && category !== 'All') {
-    clauses.push(`r.category = $${idx}`);
-    params.push(category);
-    idx++;
+  if (rawCategory && rawCategory !== 'All') {
+    const catIdx = nextWhereIdx();
+    clauses.push(`r.category = $${catIdx}`);
+    params.push(rawCategory);
   }
 
   const region = (filters.region || 'All').trim();
@@ -99,18 +248,18 @@ export function buildReportsWhereClause(filters: ReportsFilterInput): {
     const textPatterns = REGION_TEXT_PATTERNS[normalized];
 
     if (textPatterns && textPatterns.length > 0) {
-      const tokenIdx = idx++;
-      const textIdx = idx++;
+      const tokenIdx = nextWhereIdx();
+      const textIdx = nextWhereIdx();
       clauses.push(
         `(EXISTS (
           SELECT 1
           FROM unnest(string_to_array(COALESCE(r.market_region, ''), ',')) AS seg
           WHERE btrim(seg) = ANY($${tokenIdx}::text[])
-        ) OR r.title ILIKE ANY($${textIdx}::text[]) OR r.summary ILIKE ANY($${textIdx}::text[]))`
+        ) OR r.title ILIKE ANY($${textIdx}::text[]))`
       );
       params.push(tokens, textPatterns);
     } else {
-      const tokenIdx = idx++;
+      const tokenIdx = nextWhereIdx();
       clauses.push(
         `EXISTS (
           SELECT 1
@@ -124,28 +273,75 @@ export function buildReportsWhereClause(filters: ReportsFilterInput): {
 
   const industry = (filters.industry || 'All').trim();
   if (industry && industry !== 'All') {
-    const indIdx = idx++;
+    const indIdx = nextWhereIdx();
     clauses.push(
       `(EXISTS (
         SELECT 1
         FROM report_industries ri
         JOIN industries ind ON ind.id = ri.industry_id
         WHERE ri.report_id = r.id AND ind.name ILIKE $${indIdx}
-      ) OR r.title ILIKE $${indIdx} OR r.summary ILIKE $${indIdx})`
+      ) OR r.title ILIKE $${indIdx})`
     );
     params.push(`%${industry}%`);
   }
 
+  // 构建相关性打分 ORDER BY（仅在有搜索词时启用；参数索引严格紧跟 params 之后）
+  let orderBySql = 'ORDER BY r.created_at DESC';
+  if (hasSearch) {
+    let orderIdx = params.length + 1;
+    const nextOrderIdx = () => orderIdx++;
+
+    const fullCompactIdx = nextOrderIdx();
+    orderParams.push(intent.fullCompactVariants);
+
+    const prefixIdx = nextOrderIdx();
+    orderParams.push(buildPrefixWordRegex(intent.fullTextVariants));
+
+    const titleCompanyExpr = `regexp_replace(r.title, '\\s*[-—|｜]?\\s*360°.*$', '', 'i')`;
+
+    const themeTitleConds = themeTitleMatchTokens.map((t) =>
+      buildTokenTitleMatchSql(t, orderParams, nextOrderIdx)
+    );
+    const allThemeInTitleSql = themeTitleConds.length > 0 ? themeTitleConds.join(' AND ') : 'TRUE';
+    const productTitleScore = intent.hasGeneralIntent ? 60 : 75;
+
+    orderBySql = `ORDER BY (
+      CASE
+        WHEN r.category = 'customer' AND (
+          ${pgCompact('pe.canonical_name')} = ANY($${fullCompactIdx}::text[])
+          OR ${pgCompact(titleCompanyExpr)} = ANY($${fullCompactIdx}::text[])
+          OR EXISTS (
+            SELECT 1 FROM entity_aliases ea
+            WHERE ea.entity_id = r.primary_entity_id
+              AND ${pgCompact('ea.alias_name')} = ANY($${fullCompactIdx}::text[])
+          )
+        ) THEN 100
+        WHEN r.category = 'customer' AND (
+          COALESCE(pe.canonical_name, '') ~* $${prefixIdx}
+          OR r.title ~* $${prefixIdx}
+        ) THEN 85
+        WHEN r.category = 'product' AND (${allThemeInTitleSql}) THEN ${productTitleScore}
+        WHEN r.category = 'customer' THEN 65
+        WHEN r.category = 'product' THEN 30
+        ELSE 10
+      END
+    ) DESC, r.created_at DESC`;
+  }
+
   return {
+    fromSql,
     whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+    orderBySql,
     params,
+    orderParams,
     hasFilters: clauses.length > 0,
   };
 }
 
 function truncateSummary(summary: unknown): string {
   if (typeof summary !== 'string' || !summary) return '';
-  return summary.length > 150 ? summary.slice(0, 150) + '...' : summary;
+  const decoded = decodeHtmlEntities(summary);
+  return decoded.length > 150 ? decoded.slice(0, 150) + '...' : decoded;
 }
 
 /**
@@ -163,20 +359,20 @@ export async function queryReportsPage(
   const userId = options.userId || null;
   const userRole = options.userRole || 'guest';
 
-  const { whereSql, params, hasFilters } = buildReportsWhereClause(options);
+  const { fromSql, whereSql, orderBySql, params, orderParams, hasFilters } = buildReportsWhereClause(options);
 
   let total: number;
   if (!hasFilters && typeof options.cachedTotal === 'number' && options.cachedTotal >= 0) {
     total = options.cachedTotal;
   } else {
     const countRes = await db.query(
-      `SELECT COUNT(*)::int AS total FROM reports r ${whereSql}`,
+      `SELECT COUNT(*)::int AS total ${fromSql} ${whereSql}`,
       params
     );
     total = Number(countRes.rows[0]?.total || 0);
   }
 
-  const listParams = [...params];
+  const listParams = [...params, ...orderParams];
   let extraSelect = '';
   if (userId && userRole === 'admin') {
     const userIdx = listParams.push(userId);
@@ -199,16 +395,16 @@ export async function queryReportsPage(
               JOIN report_industries ON industries.id = report_industries.industry_id
               WHERE report_id = r.id
             ), ', ') AS industries${extraSelect}
-     FROM reports r
+     ${fromSql}
      ${whereSql}
-     ORDER BY r.created_at DESC
+     ${orderBySql}
      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
     listParams
   );
 
   const reports: PlatformReport[] = (listRes.rows || []).map((row: any) => ({
     id: row.id,
-    title: row.title,
+    title: decodeHtmlEntities(row.title || ''),
     category: row.category,
     market_region: row.market_region,
     summary: truncateSummary(row.summary),

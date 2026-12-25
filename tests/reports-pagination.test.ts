@@ -34,7 +34,7 @@ describe('报告大厅服务端筛选条件构建 (reports-query)', () => {
     expect(euTokens).toEqual(expect.arrayContaining(['全球', '欧洲', '德国', '英国', '法国']));
   });
 
-  it('组合筛选生成参数化 WHERE 子句且不拼接原始用户输入', () => {
+  it('组合筛选生成参数化 WHERE 子句且不拼接原始用户输入，且不检索摘要 summary', () => {
     const malicious = "'; DROP TABLE reports; --";
     const res = buildReportsWhereClause({
       q: malicious,
@@ -46,9 +46,40 @@ describe('报告大厅服务端筛选条件构建 (reports-query)', () => {
     expect(res.hasFilters).toBe(true);
     expect(res.whereSql).toContain('WHERE');
     expect(res.whereSql).not.toContain('DROP TABLE');
-    expect(res.params).toContain(`%${malicious}%`);
+    expect(res.whereSql).not.toContain('r.summary');
     expect(res.params).toContain('customer');
     expect(res.params).toContain('%五金工具%');
+  });
+
+  it('搜产品词时自动锁定 category=product 且排除摘要，搜台灯带舞台灯光反误伤过滤', () => {
+    const res = buildReportsWhereClause({ q: '台灯', category: 'All' });
+    expect(res.whereSql).toContain("r.category = 'product'");
+    expect(res.whereSql).not.toContain('r.summary');
+    expect(res.params.some((p) => typeof p === 'string' && p.includes('舞台灯光'))).toBe(true);
+  });
+
+  it('搜公司名时关联主实体与别称并启用相关性打分排序（不查摘要、不查非主体渠道实体）', () => {
+    const res = buildReportsWhereClause({ q: 'walmart', category: 'All' });
+    expect(res.fromSql).toContain('LEFT JOIN entities pe ON r.primary_entity_id = pe.id');
+    expect(res.whereSql).toContain('entity_aliases');
+    expect(res.whereSql).not.toContain('r.summary');
+    expect(res.whereSql).not.toContain('report_entities');
+    expect(res.whereSql).not.toContain("r.category = 'product'");
+    expect(res.orderBySql).toContain('THEN 100');
+    expect(res.orderBySql).toContain('THEN 60');
+  });
+
+  it('搜多词组合（如 美国 台灯）生成跨字段 AND 条件并锁定 product', () => {
+    const res = buildReportsWhereClause({ q: '美国 台灯', category: 'All' });
+    expect(res.whereSql).toContain("r.category = 'product'");
+    expect(res.whereSql).toContain('r.market_region');
+    expect(res.params.some((p) => Array.isArray(p) && p.includes('美国'))).toBe(true);
+  });
+
+  it('无搜索词时保持极简 FROM reports r 与纯时间倒序，不产生额外 JOIN 开销', () => {
+    const res = buildReportsWhereClause({ category: 'All' });
+    expect(res.fromSql).toBe('FROM reports r');
+    expect(res.orderBySql).toBe('ORDER BY r.created_at DESC');
   });
 });
 
@@ -95,12 +126,64 @@ describe('报告大厅分页查询 (queryReportsPage)', () => {
     expect(result.reports[0].isUnlocked).toBe(false);
     expect(result.reports[0].isFavorited).toBe(true);
 
-    // 确认列表 SQL 带有 LIMIT 与 OFFSET
-    const listCall = db.query.mock.calls.find(([sql]) => sql.includes('ORDER BY r.created_at DESC'));
+    const listCall = db.query.mock.calls.find(([sql]) => sql.includes('LIMIT') && sql.includes('OFFSET'));
     expect(listCall).toBeDefined();
+    expect(listCall![0]).toContain('r.created_at DESC');
     expect(listCall![0]).toMatch(/LIMIT\s+\$\d+\s+OFFSET\s+\$\d+/);
     const params = listCall![1] as any[];
     expect(params.slice(-2)).toEqual([REPORTS_MAX_PAGE_SIZE, REPORTS_MAX_PAGE_SIZE]);
+  });
+
+  it('解码标题中的 HTML 实体（如 &amp; 和 &#x27;）', async () => {
+    const db = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('COUNT(*)')) return { rows: [{ total: 1 }] };
+        return {
+          rows: [
+            {
+              id: 'r-html',
+              title: '英国 Sainsbury&#x27;s 台灯（Table &amp; Desk）',
+              category: 'product',
+              market_region: '英国',
+              summary: '摘要',
+              industries: '照明产品',
+            },
+          ],
+        };
+      }),
+    };
+    const res = await queryReportsPage(db, { page: 1, q: '台灯' });
+    expect(res.reports[0].title).toBe("英国 Sainsbury's 台灯（Table & Desk）");
+  });
+
+  it('COUNT 查询与列表查询的参数个数与 SQL 占位符索引严格一致（防止 PG 参数错位）', async () => {
+    const calls: Array<{ sql: string; params: any[] }> = [];
+    const db = {
+      query: vi.fn(async (sql: string, params: any[] = []) => {
+        calls.push({ sql, params });
+        if (sql.includes('COUNT(*)')) return { rows: [{ total: 3 }] };
+        return { rows: [] };
+      }),
+    };
+
+    await queryReportsPage(db, {
+      page: 1,
+      pageSize: 20,
+      q: 'walmart 空气炸锅',
+      region: '北美洲',
+      industry: '家用电器',
+      userId: 'u-99',
+      userRole: 'user',
+    });
+
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      const matches = Array.from(call.sql.matchAll(/\$(\d+)/g)).map((m) => Number(m[1]));
+      const uniqueNums = new Set(matches);
+      const maxNum = Math.max(...matches);
+      expect(maxNum).toBe(call.params.length);
+      expect(uniqueNums.size).toBe(call.params.length);
+    }
   });
 
   it('管理员角色默认 isUnlocked=true，游客默认 isUnlocked=false 且不查 unlocks/favorites', async () => {

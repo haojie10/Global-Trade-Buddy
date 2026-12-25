@@ -11,6 +11,7 @@ import ReportList, { PlatformReport } from '../../components/ReportList';
 import Navbar from '../../components/Navbar';
 
 const AuthModal = dynamic(() => import('../../components/AuthModal'), { ssr: false });
+const FeedbackModal = dynamic(() => import('../../components/FeedbackModal'), { ssr: false });
 
 interface ReportsPageProps {
   reports: PlatformReport[];
@@ -33,6 +34,7 @@ export default function ReportsPage({
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [quota, setQuota] = useState(initialQuota);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showCustomModal, setShowCustomModal] = useState(false);
 
   return (
     <div style={{
@@ -160,6 +162,7 @@ export default function ReportsPage({
           onFavoriteToggle={(reportId, isFavorited) => {
             setReports(prev => prev.map(r => r.id === reportId ? { ...r, isFavorited } : r));
           }}
+          onRequestCustomReport={() => setShowCustomModal(true)}
         />
       </div>
 
@@ -167,6 +170,19 @@ export default function ReportsPage({
         <AuthModal
           isOpen={showAuthModal}
           onClose={() => setShowAuthModal(false)}
+        />
+      )}
+
+      {showCustomModal && (
+        <FeedbackModal
+          isOpen={showCustomModal}
+          onClose={() => setShowCustomModal(false)}
+          userId={userId}
+          onShowAuthModal={() => {
+            setShowCustomModal(false);
+            setShowAuthModal(true);
+          }}
+          mode="custom_report"
         />
       )}
     </div>

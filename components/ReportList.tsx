@@ -2,6 +2,11 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { STANDARD_CATEGORIES } from '../lib/category-mapper';
 import { isNodeInRegion } from '../lib/region-country-mapper';
+import {
+  decodeHtmlEntities,
+  parseSearchIntent,
+  scoreLocalReportMatch,
+} from '../lib/report-search-intent';
 
 export interface PlatformReport {
   id: string;
@@ -23,19 +28,23 @@ export function filterReports(
   region: string,
   industry: string = 'All'
 ): PlatformReport[] {
-  const query = searchQuery.trim().toLowerCase();
-  return reports.filter(r => {
-    const matchQuery = !query || r.title.toLowerCase().includes(query) || (r.summary && r.summary.toLowerCase().includes(query));
+  const intent = parseSearchIntent(searchQuery, category);
+  const hasSearch = intent.tokens.length > 0;
+
+  const scored: Array<{ report: PlatformReport; score: number }> = [];
+  for (const r of reports) {
     const matchCat = category === 'All' || r.category === category;
-    
-    // 市场大区智能筛选：选择固定大区（如“欧洲”）时，自动匹配覆盖国家属于该大区的所有报告
+    if (!matchCat) continue;
+
+    // 市场大区智能筛选：仅依据 market_region 与标题，不再匹配摘要噪音
     const matchRegion =
       region === 'All' ||
       isNodeInRegion(r.market_region, region) ||
-      (region === '欧洲' && (r.title.includes('欧洲') || r.title.includes('欧盟') || (r.summary && (r.summary.includes('欧洲') || r.summary.includes('欧盟'))))) ||
-      (region === '北美洲' && (r.title.includes('北美') || r.title.includes('美国') || (r.summary && (r.summary.includes('北美') || r.summary.includes('美国')))));
+      (region === '欧洲' && (r.title.includes('欧洲') || r.title.includes('欧盟'))) ||
+      (region === '北美洲' && (r.title.includes('北美') || r.title.includes('美国')));
+    if (!matchRegion) continue;
 
-    // 支持相关行业匹配
+    // 相关行业筛选：仅依据结构化行业标签与标题，不再匹配摘要噪音
     const reportIndustries = r.industries
       ? r.industries.split(',').map(s => s.trim()).filter(Boolean)
       : [];
@@ -43,11 +52,24 @@ export function filterReports(
       industry === 'All' ||
       reportIndustries.includes(industry) ||
       (r.industries && r.industries.includes(industry)) ||
-      r.title.includes(industry) ||
-      (r.summary && r.summary.includes(industry));
+      r.title.includes(industry);
+    if (!matchIndustry) continue;
 
-    return matchQuery && matchCat && matchRegion && matchIndustry;
-  });
+    if (!hasSearch) {
+      scored.push({ report: r, score: 1 });
+      continue;
+    }
+
+    const score = scoreLocalReportMatch(r, intent);
+    if (score > 0) {
+      scored.push({ report: r, score });
+    }
+  }
+
+  if (hasSearch) {
+    scored.sort((a, b) => b.score - a.score);
+  }
+  return scored.map(item => item.report);
 }
 
 interface ReportListProps {
@@ -63,6 +85,8 @@ interface ReportListProps {
   totalCount?: number;
   onServerReplace?: (reports: PlatformReport[], total: number) => void;
   onServerAppend?: (reports: PlatformReport[], total: number) => void;
+  /** 空状态点击「申请定制报告」回调 */
+  onRequestCustomReport?: (keyword: string) => void;
 }
 
 export default function ReportList({
@@ -77,6 +101,7 @@ export default function ReportList({
   totalCount,
   onServerReplace,
   onServerAppend,
+  onRequestCustomReport,
 }: ReportListProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -350,7 +375,7 @@ export default function ReportList({
       }}>
         <input
           type="text"
-          placeholder="搜索报告标题或摘要内容..."
+          placeholder="搜索公司名、产品品类（如 Walmart、台灯、美国 台灯）..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           style={{ ...inputStyle, flex: 1, minWidth: '240px' }}
@@ -549,7 +574,7 @@ export default function ReportList({
                     WebkitBoxOrient: 'vertical',
                     overflow: 'hidden'
                   }}>
-                    {report.title}
+                    {decodeHtmlEntities(report.title)}
                   </h4>
                   <p style={{
                     margin: 0,
@@ -562,7 +587,7 @@ export default function ReportList({
                     overflow: 'hidden',
                     fontWeight: 300
                   }}>
-                    {report.summary}
+                    {decodeHtmlEntities(report.summary)}
                   </p>
                 </div>
                 <div style={{
@@ -641,8 +666,38 @@ export default function ReportList({
             </Link>
           ))
         ) : (
-          <div style={{ gridColumn: '1 / -1', padding: '80px 40px', textAlign: 'center', color: 'var(--color-muted)', fontWeight: 300 }}>
-            没有符合筛选条件的报告。
+          <div style={{ gridColumn: '1 / -1', padding: '72px 32px', textAlign: 'center', color: 'var(--color-muted)', fontWeight: 300 }}>
+            {searchQuery.trim() ? (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+                <div style={{ fontSize: '0.95rem', color: 'var(--color-text)', fontWeight: 400 }}>
+                  暂未收录与「{searchQuery.trim()}」直接相关的专属报告
+                </div>
+                <div style={{ fontSize: '0.85rem', color: 'var(--color-muted)' }}>
+                  可尝试更换公司英文名/品类关键词，或直接提交定制需求由研究团队为您生成。
+                </div>
+                {onRequestCustomReport && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestCustomReport(searchQuery.trim())}
+                    className="sand-btn"
+                    style={{
+                      marginTop: '4px',
+                      padding: '10px 24px',
+                      fontSize: '0.85rem',
+                      cursor: 'pointer',
+                      border: '1px solid var(--color-accent)',
+                      color: 'var(--color-accent)',
+                      background: 'rgba(255, 100, 30, 0.05)',
+                      borderRadius: 'var(--border-radius)',
+                    }}
+                  >
+                    申请定制「{searchQuery.trim()}」报告
+                  </button>
+                )}
+              </div>
+            ) : (
+              '没有符合筛选条件的报告。'
+            )}
           </div>
         )}
       </div>
