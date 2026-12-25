@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
-import LegalModal from './LegalModal';
+import dynamic from 'next/dynamic';
+
+const LegalModal = dynamic(() => import('./LegalModal'), { ssr: false });
 
 export default function Footer() {
   const [legalModalOpen, setLegalModalOpen] = useState(false);
@@ -70,6 +72,7 @@ export default function Footer() {
           >
             <Link
               href="/reports"
+              prefetch={false}
               style={{
                 color: 'var(--color-muted, #555)',
                 textDecoration: 'none',
@@ -83,6 +86,7 @@ export default function Footer() {
 
             <Link
               href="/news"
+              prefetch={false}
               style={{
                 color: 'var(--color-muted, #555)',
                 textDecoration: 'none',
@@ -96,6 +100,7 @@ export default function Footer() {
 
             <Link
               href="/wiki"
+              prefetch={false}
               style={{
                 color: 'var(--color-muted, #555)',
                 textDecoration: 'none',
@@ -109,6 +114,7 @@ export default function Footer() {
 
             <Link
               href="/my-graph"
+              prefetch={false}
               style={{
                 color: 'var(--color-muted, #555)',
                 textDecoration: 'none',
@@ -122,6 +128,7 @@ export default function Footer() {
 
             <Link
               href="/guide"
+              prefetch={false}
               style={{
                 color: 'var(--color-muted, #555)',
                 textDecoration: 'none',
@@ -195,12 +202,14 @@ export default function Footer() {
         </div>
       </footer>
 
-      {/* 法律与合规弹窗 */}
-      <LegalModal
-        isOpen={legalModalOpen}
-        onClose={() => setLegalModalOpen(false)}
-        initialTab={legalTab}
-      />
+      {/* 法律与合规弹窗（点击后按需加载） */}
+      {legalModalOpen && (
+        <LegalModal
+          isOpen={legalModalOpen}
+          onClose={() => setLegalModalOpen(false)}
+          initialTab={legalTab}
+        />
+      )}
     </>
   );
 }

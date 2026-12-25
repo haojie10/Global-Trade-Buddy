@@ -4,13 +4,12 @@ import { useRouter } from 'next/router';
 import Head from 'next/head';
 import Link from 'next/link';
 import pool from '../lib/db';
+import { getSession } from '../lib/auth';
 import { resolveSsrAuth } from '../lib/ssr-auth';
+import { getHomeStats, HomeStats } from '../lib/home-stats-cache';
 import dynamic from 'next/dynamic';
-import { PlatformReport } from '../components/ReportList';
-import AuthModal from '../components/AuthModal';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
-import PromotionalBanner from '../components/PromotionalBanner';
 import MembershipTiersSection from '../components/MembershipTiersSection';
 import { EcosystemRadar, FeatureCards, KnowledgeNetwork } from '../components/HomeVisuals';
 import {
@@ -24,28 +23,25 @@ import {
 } from '../lib/home-scroll-timeline';
 
 const AdminPanel = dynamic(() => import('../components/AdminPanel'), { ssr: false });
+const AuthModal = dynamic(() => import('../components/AuthModal'), { ssr: false });
 
 interface HomeProps {
-  allReports: PlatformReport[];
   userId: string;
   userRole: string;
   freeQuota: number;
   downloadQuota: number;
   memberType: string;
   nickname?: string;
-  latestArticles: any[];
-  stats?: { reports: number; news: number; industries: number };
+  stats?: HomeStats | null;
 }
 
 export default function HomePage({
-  allReports,
   userId,
   userRole,
   freeQuota,
   downloadQuota = 0,
   memberType = 'free',
   nickname,
-  latestArticles = [],
   stats
 }: HomeProps) {
   const [quota, setQuota] = useState(freeQuota);
@@ -575,6 +571,7 @@ export default function HomePage({
               <div style={{ marginTop: '12px' }}>
                 <Link
                   href="/guide"
+                  prefetch={false}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -690,7 +687,7 @@ export default function HomePage({
 
             {/* 右侧 Obsidian 动态知识图谱示意 */}
             <div className="home-screen-right">
-              <KnowledgeNetwork />
+              <KnowledgeNetwork active={currentStep === 3} />
             </div>
           </div>
 
@@ -728,136 +725,52 @@ export default function HomePage({
         <Footer />
       </div>
 
-      {/* 6. 登录/注册弹窗 & 上传管理后台 */}
-      <AuthModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-      />
+      {/* 6. 登录/注册弹窗 & 上传管理后台（打开时才按需加载对应 chunk） */}
+      {showAuthModal && (
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+        />
+      )}
 
-      <AdminPanel
-        isOpen={showUploadModal}
-        onClose={() => setShowUploadModal(false)}
-        onUploadSuccess={() => window.location.reload()}
-      />
+      {showUploadModal && (
+        <AdminPanel
+          isOpen={showUploadModal}
+          onClose={() => setShowUploadModal(false)}
+          onUploadSuccess={() => window.location.reload()}
+        />
+      )}
     </div>
   );
 }
 
-// SSR 加载主页基础数据与会话验证
+// SSR 加载主页基础统计（进程内 SWR 缓存）与登录态验证（未登录游客跳过数据库连接）
 export const getServerSideProps: GetServerSideProps = async (context) => {
   let dbClient: any = null;
 
   try {
-    dbClient = await pool.connect();
-    const auth = await resolveSsrAuth(context, dbClient);
-    const userId = auth.userId;
-    const userRole = auth.userRole;
-    const freeQuota = auth.freeQuota;
-    const nickname = auth.nickname;
+    const hasSession = Boolean(getSession(context.req as any));
+    const statsPromise = getHomeStats(pool);
 
-    let allReports: PlatformReport[] = [];
+    let auth: Awaited<ReturnType<typeof resolveSsrAuth>> | null = null;
+    if (hasSession) {
+      dbClient = await pool.connect();
+      auth = await resolveSsrAuth(context, dbClient);
+    }
 
-    // 并发拉取报告列表与最新资讯
-    const reportsPromise = (async () => {
-      if (userId) {
-        if (userRole === 'admin') {
-          const reportsRes = await dbClient.query(`
-            SELECT r.id, r.title, r.category, r.market_region, r.summary,
-                   EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.report_id = r.id) as is_favorited
-            FROM reports r
-            ORDER BY r.created_at DESC
-          `, [userId]);
-
-          return reportsRes.rows.map((row: any) => ({
-            id: row.id,
-            title: row.title,
-            category: row.category,
-            market_region: row.market_region,
-            summary: row.summary,
-            isUnlocked: true,
-            isFavorited: row.is_favorited
-          }));
-        } else {
-          const reportsRes = await dbClient.query(`
-            SELECT r.id, r.title, r.category, r.market_region, r.summary,
-                   EXISTS(SELECT 1 FROM unlocks u WHERE u.user_id = $1 AND u.report_id = r.id) as is_unlocked,
-                   EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.report_id = r.id) as is_favorited
-            FROM reports r
-            ORDER BY r.created_at DESC
-            LIMIT 30
-          `, [userId]);
-
-          return reportsRes.rows.map((row: any) => ({
-            id: row.id,
-            title: row.title,
-            category: row.category,
-            market_region: row.market_region,
-            summary: row.summary,
-            isUnlocked: row.is_unlocked,
-            isFavorited: row.is_favorited
-          }));
-        }
-      } else {
-        const reportsRes = await dbClient.query(`
-          SELECT id, title, category, market_region, summary FROM reports ORDER BY created_at DESC LIMIT 30
-        `);
-        return reportsRes.rows.map((row: any) => ({
-          id: row.id,
-          title: row.title,
-          category: row.category,
-          market_region: row.market_region,
-          summary: row.summary,
-          isUnlocked: false,
-          isFavorited: false
-        }));
-      }
-    })();
-
-    const latestArticlesPromise = dbClient.query(`
-      SELECT n.id, n.title, n.summary, n.published_at,
-             i.name as industry,
-             c.region as region,
-             c.name as country
-      FROM news n
-      LEFT JOIN news_industries ni ON n.id = ni.news_id
-      LEFT JOIN industries i ON ni.industry_id = i.id
-      LEFT JOIN news_countries nc ON n.id = nc.news_id
-      LEFT JOIN countries c ON nc.country_id = c.id
-      WHERE n.status = 'published'
-      ORDER BY n.published_at DESC LIMIT 6
-    `);
-
-    const statsPromise = dbClient.query(`
-      SELECT
-        (SELECT COUNT(*) FROM reports)::int AS reports,
-        (SELECT COUNT(*) FROM news WHERE status = 'published')::int AS news,
-        (SELECT COUNT(*) FROM industries)::int AS industries
-    `).then((r: any) => r.rows[0]).catch(() => null);
-
-    const [allReportsData, latestArticlesRes, statsRow] = await Promise.all([
-      reportsPromise,
-      latestArticlesPromise,
-      statsPromise
-    ]);
-
-    const latestArticles = latestArticlesRes.rows.map((row: any) => ({
-      ...row,
-      published_at: row.published_at ? row.published_at.toISOString() : null
-    }));
+    const statsRow = await statsPromise;
 
     context.res.setHeader('Cache-Control', 'no-cache, no-store, max-age=0, must-revalidate');
     context.res.setHeader('Vary', 'Cookie');
 
     return {
       props: {
-        allReports: allReportsData,
-        userId: userId || '',
-        userRole,
-        freeQuota,
-        downloadQuota: auth.downloadQuota || 0,
-        memberType: auth.memberType || 'free',
-        nickname,
-        latestArticles,
+        userId: auth?.userId || '',
+        userRole: auth?.userRole || 'guest',
+        freeQuota: auth?.freeQuota || 0,
+        downloadQuota: auth?.downloadQuota || 0,
+        memberType: auth?.memberType || 'free',
+        nickname: auth?.nickname || '',
         stats: statsRow || null
       }
     };
@@ -865,14 +778,13 @@ export const getServerSideProps: GetServerSideProps = async (context) => {
     console.error('SSR 加载主页失败，原因:', err);
     return {
       props: {
-        allReports: [],
         userId: '',
         userRole: 'guest',
         freeQuota: 0,
         downloadQuota: 0,
         memberType: 'free',
         nickname: '',
-        latestArticles: []
+        stats: null
       }
     };
   } finally {

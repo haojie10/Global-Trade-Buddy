@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import FeedbackModal from './FeedbackModal';
+import dynamic from 'next/dynamic';
+
+const FeedbackModal = dynamic(() => import('./FeedbackModal'), { ssr: false });
 
 interface MembershipTiersSectionProps {
   userId?: string | null;
@@ -659,14 +661,16 @@ export default function MembershipTiersSection({
         </div>
       )}
 
-      {/* 5. 用户建议与研报定制模态弹窗 */}
-      <FeedbackModal
-        isOpen={showFeedbackModal}
-        onClose={() => setShowFeedbackModal(false)}
-        userId={userId}
-        mode={feedbackMode}
-        onShowAuthModal={onShowAuthModal}
-      />
+      {/* 5. 用户建议与研报定制模态弹窗（打开时按需加载） */}
+      {showFeedbackModal && (
+        <FeedbackModal
+          isOpen={showFeedbackModal}
+          onClose={() => setShowFeedbackModal(false)}
+          userId={userId}
+          mode={feedbackMode}
+          onShowAuthModal={onShowAuthModal}
+        />
+      )}
     </section>
   );
 }

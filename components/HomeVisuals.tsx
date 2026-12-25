@@ -498,10 +498,13 @@ export function FeatureCards({ activeIndex }: { activeIndex: number }) {
  * 第 3 幕：私人知识图谱 —— 生长的图谱（Canvas）
  * 节点依次生长 → 数据脉冲沿边流动 → 周期性「新笔记落入并连接」→ 悬停高亮邻居
  */
-export function KnowledgeNetwork() {
+export function KnowledgeNetwork({ active = true }: { active?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    // 不可见幕时不启动动画循环，避免空转与读取 offsetParent 引发强制同步布局
+    if (!active) return;
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -568,7 +571,6 @@ export function KnowledgeNetwork() {
     const INK = '26,22,19';
 
     let t0 = performance.now();
-    let wasHidden = false;
     let animId = 0;
 
     const pos = (n: N, t: number, ang: number) => {
@@ -583,13 +585,6 @@ export function KnowledgeNetwork() {
 
     const render = (now: number) => {
       animId = requestAnimationFrame(render);
-      // 所在幕不可见时暂停绘制，并在重新可见时重播生长动画
-      if (canvas.offsetParent === null) { wasHidden = true; return; }
-      if (wasHidden) {
-        wasHidden = false; t0 = now; nextNoteAt = 4.2; dropping = null;
-        for (let i = nodes.length - 1; i >= 12; i--) nodes.splice(i, 1);
-        for (let i = links.length - 1; i >= 14; i--) links.splice(i, 1);
-      }
       const t = reduce ? 99 : (now - t0) / 1000;
       const ang = reduce ? 0 : Math.sin(t * 0.25) * 0.07;
       ctx.clearRect(0, 0, SIZE, SIZE);
@@ -727,7 +722,7 @@ export function KnowledgeNetwork() {
       canvas.removeEventListener('mousemove', onMove);
       canvas.removeEventListener('mouseleave', onLeave);
     };
-  }, []);
+  }, [active]);
 
   return (
     <div style={{

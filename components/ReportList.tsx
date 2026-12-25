@@ -58,9 +58,26 @@ interface ReportListProps {
   onUnlockSuccess: (newQuota: number, unlockedReportId: string) => void;
   onDeleteReport?: (reportId: string) => void;
   onFavoriteToggle?: (reportId: string, isFavorited: boolean) => void;
+  /** 启用服务端分页/筛选模式（用于万级报告大厅）；未传时保持原有前端本地筛选行为（如个人图谱） */
+  serverMode?: boolean;
+  totalCount?: number;
+  onServerReplace?: (reports: PlatformReport[], total: number) => void;
+  onServerAppend?: (reports: PlatformReport[], total: number) => void;
 }
 
-export default function ReportList({ reports, userId, userRole, quota, onUnlockSuccess, onDeleteReport, onFavoriteToggle }: ReportListProps) {
+export default function ReportList({
+  reports,
+  userId,
+  userRole,
+  quota,
+  onUnlockSuccess,
+  onDeleteReport,
+  onFavoriteToggle,
+  serverMode = false,
+  totalCount,
+  onServerReplace,
+  onServerAppend,
+}: ReportListProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedRegion, setSelectedRegion] = useState('All');
@@ -68,18 +85,120 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
   const INITIAL_COUNT = 20;
   const STEP_COUNT = 12;
   const [visibleCount, setVisibleCount] = useState(INITIAL_COUNT);
+  const [serverPage, setServerPage] = useState(1);
+  const [isLoadingFilter, setIsLoadingFilter] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const observerRef = React.useRef<HTMLDivElement | null>(null);
+  const isFirstFilterRunRef = React.useRef(true);
+  const requestSeqRef = React.useRef(0);
+  const abortRef = React.useRef<AbortController | null>(null);
+  const onServerReplaceRef = React.useRef(onServerReplace);
+  const onServerAppendRef = React.useRef(onServerAppend);
+  onServerReplaceRef.current = onServerReplace;
+  onServerAppendRef.current = onServerAppend;
 
-  const filtered = filterReports(reports, searchQuery, selectedCategory, selectedRegion, selectedIndustry);
+  const filtered = serverMode
+    ? reports
+    : filterReports(reports, searchQuery, selectedCategory, selectedRegion, selectedIndustry);
 
-  // 筛选条件变化时，自动复位显示数量为初始 20 份
+  const effectiveTotal = serverMode ? (totalCount ?? reports.length) : filtered.length;
+  const hasMore = serverMode
+    ? reports.length < effectiveTotal
+    : visibleCount < filtered.length;
+
+  const buildApiUrl = React.useCallback(
+    (page: number) => {
+      const params = new URLSearchParams();
+      params.set('page', String(page));
+      params.set('pageSize', String(INITIAL_COUNT));
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      if (selectedCategory !== 'All') params.set('category', selectedCategory);
+      if (selectedRegion !== 'All') params.set('region', selectedRegion);
+      if (selectedIndustry !== 'All') params.set('industry', selectedIndustry);
+      return `/api/reports/list?${params.toString()}`;
+    },
+    [searchQuery, selectedCategory, selectedRegion, selectedIndustry]
+  );
+
+  // 本地模式：筛选条件变化时复位显示数量
   React.useEffect(() => {
-    setVisibleCount(INITIAL_COUNT);
-  }, [searchQuery, selectedCategory, selectedRegion, selectedIndustry]);
+    if (!serverMode) {
+      setVisibleCount(INITIAL_COUNT);
+    }
+  }, [serverMode, searchQuery, selectedCategory, selectedRegion, selectedIndustry]);
 
-  // 触底无限加载：当哨兵进入视口时自动追加 12 份报告
+  // 服务端模式：筛选或搜索变更时请求第 1 页（搜索框防抖 300ms，跳过首次挂载复用 SSR 首屏）
+  const prevSearchRef = React.useRef(searchQuery);
   React.useEffect(() => {
-    if (visibleCount >= filtered.length) return;
+    if (!serverMode) return;
+    if (isFirstFilterRunRef.current) {
+      isFirstFilterRunRef.current = false;
+      prevSearchRef.current = searchQuery;
+      return;
+    }
+
+    const searchChanged = prevSearchRef.current !== searchQuery;
+    prevSearchRef.current = searchQuery;
+    const delay = searchChanged ? 300 : 0;
+
+    const timer = setTimeout(async () => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      setIsLoadingFilter(true);
+      setLoadError('');
+      try {
+        const res = await fetch(buildApiUrl(1), { signal: controller.signal });
+        if (!res.ok) throw new Error('加载报告列表失败');
+        const data = await res.json();
+        if (seq !== requestSeqRef.current) return;
+        setServerPage(1);
+        onServerReplaceRef.current?.(data.reports || [], Number(data.total || 0));
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        if (seq === requestSeqRef.current) {
+          setLoadError('加载失败，请稍后重试');
+        }
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setIsLoadingFilter(false);
+        }
+      }
+    }, delay);
+
+    return () => clearTimeout(timer);
+  }, [serverMode, searchQuery, selectedCategory, selectedRegion, selectedIndustry, buildApiUrl]);
+
+  const loadNextServerPage = React.useCallback(async () => {
+    if (!serverMode || isLoadingFilter || isLoadingMore || !hasMore) return;
+    const nextPage = serverPage + 1;
+    const seq = requestSeqRef.current;
+    setIsLoadingMore(true);
+    setLoadError('');
+    try {
+      const res = await fetch(buildApiUrl(nextPage));
+      if (!res.ok) throw new Error('加载更多报告失败');
+      const data = await res.json();
+      if (seq !== requestSeqRef.current) return;
+      setServerPage(nextPage);
+      onServerAppendRef.current?.(data.reports || [], Number(data.total || 0));
+    } catch {
+      if (seq === requestSeqRef.current) {
+        setLoadError('加载更多失败，请重试');
+      }
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setIsLoadingMore(false);
+      }
+    }
+  }, [serverMode, isLoadingFilter, isLoadingMore, hasMore, serverPage, buildApiUrl]);
+
+  // 触底无限加载：当哨兵进入视口时加载下一页
+  React.useEffect(() => {
+    if (!hasMore || isLoadingFilter || isLoadingMore) return;
 
     const target = observerRef.current;
     if (!target) return;
@@ -87,7 +206,11 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting) {
-          setVisibleCount(prev => Math.min(prev + STEP_COUNT, filtered.length));
+          if (serverMode) {
+            loadNextServerPage();
+          } else {
+            setVisibleCount(prev => Math.min(prev + STEP_COUNT, filtered.length));
+          }
         }
       },
       { rootMargin: '300px 0px' }
@@ -95,13 +218,13 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
 
     observer.observe(target);
     return () => observer.disconnect();
-  }, [visibleCount, filtered.length]);
+  }, [hasMore, isLoadingFilter, isLoadingMore, serverMode, loadNextServerPage, filtered.length]);
 
-  const displayedReports = filtered.slice(0, visibleCount);
+  const displayedReports = serverMode ? reports : filtered.slice(0, visibleCount);
   
   // 搜索日志追踪（防抖，用户停止输入 1 秒后且 query 不为空时上报）
   React.useEffect(() => {
-    if (!searchQuery.trim()) return;
+    if (!searchQuery.trim() || isLoadingFilter) return;
 
     const timer = setTimeout(() => {
       fetch('/api/track/search', {
@@ -109,13 +232,13 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: searchQuery,
-          results_count: filtered.length
+          results_count: effectiveTotal
         })
       }).catch(err => console.error('Error tracking search:', err));
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, filtered.length]);
+  }, [searchQuery, effectiveTotal, isLoadingFilter]);
   
   // 固定市场大区选项，不包含具体国家
   const regions = FIXED_REGIONS;
@@ -279,12 +402,13 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
       </div>
 
       {/* 列表网格 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '24px', opacity: isLoadingFilter ? 0.55 : 1, transition: 'opacity 0.2s ease' }}>
         {displayedReports.length > 0 ? (
           displayedReports.map((report) => (
             <Link 
               href={`/reports/${report.id}`} 
-              key={report.id} 
+              key={report.id}
+              prefetch={false}
               style={{ textDecoration: 'none' }}
             >
               <div 
@@ -524,7 +648,13 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
       </div>
 
       {/* 滚动无限加载哨兵与状态提示 */}
-      {visibleCount < filtered.length && (
+      {loadError && (
+        <div style={{ textAlign: 'center', padding: '16px 0', color: '#ef4444', fontSize: '0.85rem' }}>
+          {loadError}
+        </div>
+      )}
+
+      {hasMore && (
         <div
           ref={observerRef}
           style={{
@@ -557,12 +687,16 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
               borderRadius: '50%',
               animation: 'spin 0.8s linear infinite'
             }} />
-            <span>向下滚动自动加载更多报告...</span>
+            <span>
+              {isLoadingMore
+                ? '正在加载更多报告...'
+                : `向下滚动自动加载更多报告（已加载 ${displayedReports.length} / ${effectiveTotal.toLocaleString()}）`}
+            </span>
           </div>
         </div>
       )}
 
-      {filtered.length > 0 && visibleCount >= filtered.length && (
+      {effectiveTotal > 0 && !hasMore && !isLoadingFilter && (
         <div style={{
           textAlign: 'center',
           padding: '36px 0 48px',
@@ -570,7 +704,7 @@ export default function ReportList({ reports, userId, userRole, quota, onUnlockS
           fontSize: '0.85rem',
           letterSpacing: '0.5px'
         }}>
-          已加载全部 {filtered.length} 篇报告
+          已加载全部 {effectiveTotal.toLocaleString()} 篇报告
         </div>
       )}
     </div>

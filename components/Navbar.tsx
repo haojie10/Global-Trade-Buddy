@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import MGLogo from './MGLogo';
-import ChangePasswordModal from './ChangePasswordModal';
-import FeedbackModal from './FeedbackModal';
-import PromotionalBanner from './PromotionalBanner';
+
+const ChangePasswordModal = dynamic(() => import('./ChangePasswordModal'), { ssr: false });
+const FeedbackModal = dynamic(() => import('./FeedbackModal'), { ssr: false });
+const PromotionalBanner = dynamic(() => import('./PromotionalBanner'), { ssr: false });
 
 interface NavbarProps {
   userId?: string | null;
@@ -137,10 +139,10 @@ export default function Navbar({
 
           {!isMobile && (
             <nav style={{ display: 'flex', alignItems: 'center', gap: '22px' }}>
-              <Link href="/news" style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">每日资讯</Link>
-              <Link href="/wiki" style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">行业百科</Link>
-              <Link href="/reports" style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">报告大厅</Link>
-              <Link href="/my-graph" style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">个人图谱</Link>
+              <Link href="/news" prefetch={false} style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">每日资讯</Link>
+              <Link href="/wiki" prefetch={false} style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">行业百科</Link>
+              <Link href="/reports" prefetch={false} style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">报告大厅</Link>
+              <Link href="/my-graph" prefetch={false} style={{ textDecoration: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s' }} className="nav-menu-item">个人图谱</Link>
               <button 
                 onClick={handleOpenCustomReport} 
                 style={{ background: 'transparent', border: 'none', color: 'var(--color-text)', fontSize: '1rem', fontWeight: 400, transition: 'color 0.2s', cursor: 'pointer', padding: 0 }} 
@@ -183,6 +185,7 @@ export default function Navbar({
           <div style={{ display: 'flex', alignItems: 'center', gap: '18px', fontSize: '1rem' }}>
             <Link
               href="/guide"
+              prefetch={false}
               title="使用指南与视频教程"
               aria-label="使用指南与视频教程"
               style={{
@@ -317,6 +320,7 @@ export default function Navbar({
                       )}
                       <Link
                         href="/guide"
+                        prefetch={false}
                         style={{
                           textDecoration: 'none',
                           color: 'var(--color-text)',
@@ -615,18 +619,22 @@ export default function Navbar({
           )}
         </div>
       )}
-      <ChangePasswordModal 
-        isOpen={showChangePassword}
-        onClose={() => setShowChangePassword(false)}
-      />
-      <FeedbackModal
-        isOpen={showFeedbackModal}
-        onClose={() => setShowFeedbackModal(false)}
-        userId={userId}
-        userEmail={userEmail}
-        onShowAuthModal={onShowAuthModal}
-        mode={feedbackModalTab}
-      />
+      {showChangePassword && (
+        <ChangePasswordModal
+          isOpen={showChangePassword}
+          onClose={() => setShowChangePassword(false)}
+        />
+      )}
+      {showFeedbackModal && (
+        <FeedbackModal
+          isOpen={showFeedbackModal}
+          onClose={() => setShowFeedbackModal(false)}
+          userId={userId}
+          userEmail={userEmail}
+          onShowAuthModal={onShowAuthModal}
+          mode={feedbackModalTab}
+        />
+      )}
 
       {/* 注入淡入动画与 CSS Hover 悬浮下拉规则 */}
       <style jsx global>{`

@@ -9,7 +9,8 @@ import Head from 'next/head';
 
 export default function App({ Component, pageProps }: AppProps) {
   const router = useRouter();
-  const isAdmin = router.pathname.startsWith('/admin');
+  // 主页自带不透明暖白背景层会完全遮挡 BackgroundGraph，跳过挂载避免后台 60fps Canvas 空转
+  const hideBackgroundGraph = router.pathname === '/' || router.pathname.startsWith('/admin');
 
   return (
     <ErrorBoundary>
@@ -22,7 +23,7 @@ export default function App({ Component, pageProps }: AppProps) {
           <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=3" />
           <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
         </Head>
-        {!isAdmin && <BackgroundGraph />}
+        {!hideBackgroundGraph && <BackgroundGraph />}
         <div style={{ flex: '1 0 auto' }}>
           <Component {...pageProps} />
         </div>

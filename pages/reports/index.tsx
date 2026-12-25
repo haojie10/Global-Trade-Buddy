@@ -1,22 +1,36 @@
 import React, { useState } from 'react';
 import { GetServerSideProps } from 'next';
 import Head from 'next/head';
+import dynamic from 'next/dynamic';
 import pool from '../../lib/db';
+import { getSession } from '../../lib/auth';
 import { resolveSsrAuth } from '../../lib/ssr-auth';
+import { getHomeStats } from '../../lib/home-stats-cache';
+import { queryReportsPage, REPORTS_DEFAULT_PAGE_SIZE } from '../../lib/reports-query';
 import ReportList, { PlatformReport } from '../../components/ReportList';
 import Navbar from '../../components/Navbar';
-import AuthModal from '../../components/AuthModal';
+
+const AuthModal = dynamic(() => import('../../components/AuthModal'), { ssr: false });
 
 interface ReportsPageProps {
   reports: PlatformReport[];
+  totalCount: number;
   userId: string | null;
   userRole: string;
   quota: number;
   nickname: string;
 }
 
-export default function ReportsPage({ reports: initialReports, userId, userRole, quota: initialQuota, nickname }: ReportsPageProps) {
+export default function ReportsPage({
+  reports: initialReports,
+  totalCount: initialTotalCount,
+  userId,
+  userRole,
+  quota: initialQuota,
+  nickname,
+}: ReportsPageProps) {
   const [reports, setReports] = useState(initialReports);
+  const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [quota, setQuota] = useState(initialQuota);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
@@ -115,18 +129,33 @@ export default function ReportsPage({ reports: initialReports, userId, userRole,
           </p>
         </div>
 
-        {/* 报告列表（20篇/页分页） */}
+        {/* 报告列表（服务端分页：20篇/页） */}
         <ReportList
           reports={reports}
           userId={userId || ''}
           userRole={userRole}
           quota={quota}
+          serverMode
+          totalCount={totalCount}
+          onServerReplace={(nextReports, nextTotal) => {
+            setReports(nextReports);
+            setTotalCount(nextTotal);
+          }}
+          onServerAppend={(moreReports, nextTotal) => {
+            setReports(prev => {
+              const seen = new Set(prev.map(r => r.id));
+              const deduped = moreReports.filter(r => !seen.has(r.id));
+              return [...prev, ...deduped];
+            });
+            setTotalCount(nextTotal);
+          }}
           onUnlockSuccess={(newQuota, unlockedReportId) => {
             setQuota(newQuota);
             setReports(prev => prev.map(r => r.id === unlockedReportId ? { ...r, isUnlocked: true } : r));
           }}
           onDeleteReport={(reportId) => {
             setReports(prev => prev.filter(r => r.id !== reportId));
+            setTotalCount(prev => Math.max(0, prev - 1));
           }}
           onFavoriteToggle={(reportId, isFavorited) => {
             setReports(prev => prev.map(r => r.id === reportId ? { ...r, isFavorited } : r));
@@ -134,10 +163,12 @@ export default function ReportsPage({ reports: initialReports, userId, userRole,
         />
       </div>
 
-      <AuthModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-      />
+      {showAuthModal && (
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+        />
+      )}
     </div>
   );
 }
@@ -146,81 +177,46 @@ export const getServerSideProps: GetServerSideProps = async (context) => {
   let dbClient: any = null;
 
   try {
+    const hasSession = Boolean(getSession(context.req as any));
+    const statsPromise = getHomeStats(pool);
+
     dbClient = await pool.connect();
-    const auth = await resolveSsrAuth(context, dbClient);
-    const userId = auth.userId;
-    const userRole = auth.userRole;
-    const quota = auth.freeQuota;
-    const nickname = auth.nickname;
+    const auth = hasSession ? await resolveSsrAuth(context, dbClient) : null;
+    const userId = auth?.userId || null;
+    const userRole = auth?.userRole || 'guest';
+    const quota = auth?.freeQuota || 0;
+    const nickname = auth?.nickname || '';
 
-    let allReports: PlatformReport[] = [];
+    const stats = await statsPromise;
+    const pageResult = await queryReportsPage(dbClient, {
+      page: 1,
+      pageSize: REPORTS_DEFAULT_PAGE_SIZE,
+      userId,
+      userRole,
+      cachedTotal: typeof stats?.reports === 'number' ? stats.reports : null,
+    });
 
-    if (userId && userRole === 'admin') {
-      const res = await dbClient.query(`
-        SELECT r.id, r.title, r.category, r.market_region, r.summary,
-               ARRAY_TO_STRING(ARRAY(
-                 SELECT name FROM industries 
-                 JOIN report_industries ON industries.id = report_industries.industry_id 
-                 WHERE report_id = r.id
-               ), ', ') as industries,
-               EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.report_id = r.id) as is_favorited
-        FROM reports r ORDER BY r.created_at DESC
-      `, [userId]);
-      allReports = res.rows.map((row: any) => ({
-        id: row.id, title: row.title, category: row.category,
-        market_region: row.market_region,
-        summary: row.summary ? (row.summary.length > 150 ? row.summary.slice(0, 150) + '...' : row.summary) : '',
-        industries: row.industries || '',
-        isUnlocked: true, isFavorited: row.is_favorited
-      }));
-    } else if (userId) {
-      const res = await dbClient.query(`
-        SELECT r.id, r.title, r.category, r.market_region, r.summary,
-               ARRAY_TO_STRING(ARRAY(
-                 SELECT name FROM industries 
-                 JOIN report_industries ON industries.id = report_industries.industry_id 
-                 WHERE report_id = r.id
-               ), ', ') as industries,
-               EXISTS(SELECT 1 FROM unlocks u WHERE u.user_id = $1 AND u.report_id = r.id) as is_unlocked,
-               EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.report_id = r.id) as is_favorited
-        FROM reports r ORDER BY r.created_at DESC
-      `, [userId]);
-      allReports = res.rows.map((row: any) => ({
-        id: row.id, title: row.title, category: row.category,
-        market_region: row.market_region,
-        summary: row.summary ? (row.summary.length > 150 ? row.summary.slice(0, 150) + '...' : row.summary) : '',
-        industries: row.industries || '',
-        isUnlocked: row.is_unlocked, isFavorited: row.is_favorited
-      }));
+    if (userId || hasSession) {
+      context.res.setHeader('Cache-Control', 'private, no-cache, no-store');
     } else {
-      const res = await dbClient.query(`
-        SELECT r.id, r.title, r.category, r.market_region, r.summary,
-               ARRAY_TO_STRING(ARRAY(
-                 SELECT name FROM industries 
-                 JOIN report_industries ON industries.id = report_industries.industry_id 
-                 WHERE report_id = r.id
-               ), ', ') as industries
-        FROM reports r ORDER BY r.created_at DESC
-      `);
-      allReports = res.rows.map((row: any) => ({
-        id: row.id, title: row.title, category: row.category,
-        market_region: row.market_region,
-        summary: row.summary ? (row.summary.length > 150 ? row.summary.slice(0, 150) + '...' : row.summary) : '',
-        industries: row.industries || '',
-        isUnlocked: false, isFavorited: false
-      }));
+      context.res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
     }
-
-
-    context.res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    context.res.setHeader('Vary', 'Cookie');
 
     return {
-      props: { reports: allReports, userId, userRole, quota, nickname }
+      props: {
+        reports: pageResult.reports,
+        totalCount: pageResult.total,
+        userId,
+        userRole,
+        quota,
+        nickname,
+      }
     };
   } catch (err) {
     console.error('报告大厅 SSR 错误:', err);
     return {
-      props: { reports: [], userId: null, userRole: 'guest', quota: 0, nickname: '' }
+      props: { reports: [], totalCount: 0, userId: null, userRole: 'guest', quota: 0, nickname: '' }
     };
   } finally {
     if (dbClient) dbClient.release();
