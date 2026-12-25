@@ -360,7 +360,7 @@ async function uploadHandler(req: NextApiRequest, res: NextApiResponse, dbClient
   await computeRelationsForReport(
     newReportId,
     finalCategory,
-    meta.market_region || '全球',
+    finalMarketRegion,
     currentEntMap,
     primaryEntNameA,
     primaryEntityIdA,

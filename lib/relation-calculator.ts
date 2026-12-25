@@ -1,5 +1,6 @@
 import { PoolClient } from 'pg';
 import { RETAILER_ENTITIES } from './entity-constants';
+import { extractSpecificCountries } from './country-helpers';
 
 /**
  * 校验实体名是否为已知的大型零售商/渠道商/超市
@@ -20,26 +21,39 @@ export function isRetailerEntity(name?: string | null): boolean {
 }
 
 /**
- * 校验两篇报告是否处于同一市场（或具备全球兜底能力）
+ * 计算两篇报告的具体国家交集（剔除“全球”及所有大洲/泛区域词）
  */
-export function isSameMarket(marketA?: string | null, marketB?: string | null): boolean {
-  const normA = (marketA || '全球').toLowerCase().trim();
-  const normB = (marketB || '全球').toLowerCase().trim();
+export function getCommonCountries(
+  marketA?: string | null,
+  marketB?: string | null,
+  countriesA?: string[] | null,
+  countriesB?: string[] | null
+): string[] {
+  const listA = extractSpecificCountries(marketA, countriesA);
+  const listB = extractSpecificCountries(marketB, countriesB);
 
-  // 若任意一方标记为全球，则视为市场有重合
-  if (normA.includes('全球') || normA.includes('global') || normB.includes('全球') || normB.includes('global')) {
-    return true;
+  if (listA.length === 0 || listB.length === 0) {
+    return [];
   }
 
-  const listA = normA.split(/[,，/]/).map(s => s.trim()).filter(Boolean);
-  const listB = normB.split(/[,，/]/).map(s => s.trim()).filter(Boolean);
-
-  // 判断是否有市场名交集
-  return listA.some(m => listB.includes(m));
+  const setB = new Set(listB);
+  return listA.filter(c => setB.has(c));
 }
 
 /**
- * 通用实体模糊/别称匹配
+ * 校验两篇报告是否存在共同的具体国家（不再把“全球”或大洲作为通配）
+ */
+export function isSameMarket(
+  marketA?: string | null,
+  marketB?: string | null,
+  countriesA?: string[] | null,
+  countriesB?: string[] | null
+): boolean {
+  return getCommonCountries(marketA, marketB, countriesA, countriesB).length > 0;
+}
+
+/**
+ * 实体精确匹配（优先按实体 ID，其次按规范名忽略大小写精确相等；禁止无保护子串包含以免短词误连）
  */
 function findEntityInReport(
   entsMap: Map<string, { role: string; canonical_name: string; entity_type?: string }>,
@@ -52,9 +66,10 @@ function findEntityInReport(
 
   if (targetCanonicalName) {
     const nameLower = targetCanonicalName.toLowerCase().trim();
+    if (!nameLower) return null;
     for (const ent of entsMap.values()) {
       const canonicalLower = ent.canonical_name.toLowerCase().trim();
-      if (canonicalLower === nameLower || canonicalLower.includes(nameLower) || nameLower.includes(canonicalLower)) {
+      if (canonicalLower === nameLower) {
         return ent;
       }
     }
@@ -79,15 +94,35 @@ export async function computeRelationsForReport(
   currentEntMap: Map<string, ReportEntityItem>,
   primaryEntNameA: string,
   primaryEntityIdA: string | null,
-  dbClient: PoolClient
+  dbClient: PoolClient,
+  targetCountries?: string[]
 ) {
   // 1. 删除与当前报告相关的旧关系
   await dbClient.query('DELETE FROM relations WHERE report_id_a = $1 OR report_id_b = $1', [targetReportId]);
 
-  // 2. 读取全库其它报告及其主体
+  // 1.5 读取当前报告在 report_countries 中的规范国家（如调用方未显式传入）
+  let resolvedTargetCountries = targetCountries;
+  if (!resolvedTargetCountries) {
+    const targetCtyRes = await dbClient.query(
+      `SELECT c.name
+       FROM report_countries rc
+       JOIN countries c ON rc.country_id = c.id
+       WHERE rc.report_id = $1`,
+      [targetReportId]
+    );
+    resolvedTargetCountries = targetCtyRes.rows.map((r: any) => r.name);
+  }
+
+  // 2. 读取全库其它报告及其主体与规范国家
   const otherReportsRes = await dbClient.query(
     `SELECT r.id AS b_report_id, r.title AS b_title, r.category AS b_category, r.market_region AS b_market_region,
-            r.primary_entity_id AS b_primary_id, e.canonical_name AS b_primary_name
+            r.primary_entity_id AS b_primary_id, e.canonical_name AS b_primary_name,
+            COALESCE((
+              SELECT ARRAY_AGG(c.name)
+              FROM report_countries rc
+              JOIN countries c ON rc.country_id = c.id
+              WHERE rc.report_id = r.id
+            ), ARRAY[]::text[]) AS b_countries
      FROM reports r
      LEFT JOIN entities e ON r.primary_entity_id = e.id
      WHERE r.id != $1`,
@@ -123,6 +158,7 @@ export async function computeRelationsForReport(
     const bReportId = otherRep.b_report_id;
     const bCategory = otherRep.b_category;
     const bMarketRegion = otherRep.b_market_region;
+    const bCountries: string[] = Array.isArray(otherRep.b_countries) ? otherRep.b_countries : [];
     const bPrimaryId = otherRep.b_primary_id;
     const bPrimaryName = otherRep.b_primary_name ? otherRep.b_primary_name.toLowerCase().trim() : '';
 
@@ -133,16 +169,25 @@ export async function computeRelationsForReport(
     let sourceReportId = targetReportId;
     let targetReportIdCol = bReportId;
 
-    const inSameMarket = isSameMarket(targetMarketRegion, bMarketRegion);
+    const commonCountries = getCommonCountries(
+      targetMarketRegion,
+      bMarketRegion,
+      resolvedTargetCountries,
+      bCountries
+    );
+    const inSameMarket = commonCountries.length > 0;
 
     // ==========================================
     // 分支一：品类报告 VS 品类报告
     // ==========================================
     if (targetCategory === 'product' && bCategory === 'product') {
       if (inSameMarket) {
-        // 共享任意 company / competitor / channel 物理实体即构成“涉及关系”
+        // 同国家下共享任意 company / competitor / channel 物理实体构成“涉及关系”
         const sharedCompany = Array.from(currentEntMap.entries()).some(([entIdA, dataA]) => {
-          if (['company', 'competitor', 'channel'].includes(dataA.entity_type || '')) {
+          const isOrgEntity =
+            ['company', 'competitor', 'channel'].includes(dataA.entity_type || '') ||
+            ['company', 'competitor', 'channel', 'supplier', 'customer', 'primary', 'sister_parent'].includes(dataA.role);
+          if (isOrgEntity) {
             return entMapB.has(entIdA);
           }
           return false;
@@ -172,12 +217,12 @@ export async function computeRelationsForReport(
       const custPrimaryName = targetCategory === 'customer' ? primaryEntNameA : bPrimaryName;
       const custPrimaryId = targetCategory === 'customer' ? primaryEntityIdA : bPrimaryId;
 
-      // 优先级 1：经营关系 (operation) — 增加市场限制
+      // 优先级 1：经营关系 (operation) — 严格限制具体国家交集
       if (inSameMarket) {
         // 条件1: 品类报告关联的渠道或供应商与公司报告的主体一致
         let companyInProdAsChannelOrSupplier = false;
-        if (custPrimaryId) {
-          const matchInProd = findEntityInReport(entsProd, custPrimaryId, custPrimaryName);
+        if (custPrimaryId || custPrimaryName) {
+          const matchInProd = findEntityInReport(entsProd, custPrimaryId || '', custPrimaryName);
           if (matchInProd && (matchInProd.role === 'channel' || matchInProd.role === 'supplier')) {
             companyInProdAsChannelOrSupplier = true;
           }
@@ -202,12 +247,12 @@ export async function computeRelationsForReport(
         }
       }
 
-      // 优先级 2：涉及关系 (mention) — 增加市场限制 (兜底)
+      // 优先级 2：涉及关系 (mention) — 严格限制具体国家交集 (精确匹配兜底)
       if (!finalRelType && inSameMarket) {
         let hasSharedProduct = false;
-        for (const custEnt of entsCust.values()) {
+        for (const [custEntId, custEnt] of entsCust.entries()) {
           if (custEnt.role === 'product' || custEnt.entity_type === 'product') {
-            const matchedInProd = findEntityInReport(entsProd, '', custEnt.canonical_name);
+            const matchedInProd = findEntityInReport(entsProd, custEntId, custEnt.canonical_name);
             if (matchedInProd) {
               hasSharedProduct = true;
               break;
@@ -229,40 +274,44 @@ export async function computeRelationsForReport(
     // 分支三：公司报告 VS 公司报告
     // ==========================================
     else if (targetCategory === 'customer' && bCategory === 'customer') {
-      // 优先级 1: 竞争关系 (competitor) — 优先级最高！不受市场限制
-      const aHasBAsComp = bPrimaryId && currentEntMap.has(bPrimaryId) && currentEntMap.get(bPrimaryId)!.role === 'competitor';
-      const bHasAAsComp = primaryEntityIdA && entMapB.has(primaryEntityIdA) && entMapB.get(primaryEntityIdA)!.role === 'competitor';
-
-      const productsA = Array.from(currentEntMap.values())
-        .filter(ent => ent.role === 'product' || ent.entity_type === 'product')
-        .map(ent => ent.canonical_name.toLowerCase().trim());
-      const productsB = Array.from(entMapB.values())
-        .filter(ent => ent.role === 'product' || ent.entity_type === 'product')
-        .map(ent => ent.canonical_name.toLowerCase().trim());
-      const hasIntersectingProduct = productsA.some(p => productsB.includes(p));
-
-      const hasSharedChannel = hasIntersectingProduct && Array.from(currentEntMap.entries()).some(([entIdA, dataA]) => {
-        if (dataA.role === 'channel') {
-          const dataB = entMapB.get(entIdA);
-          return dataB && dataB.role === 'channel' && entIdA !== primaryEntityIdA && entIdA !== bPrimaryId;
-        }
-        return false;
-      });
-
       const isRetailerA = isRetailerEntity(primaryEntNameA);
       const isRetailerB = isRetailerEntity(bPrimaryName);
-      const isCrossRetailerBrand = (isRetailerA !== isRetailerB);
 
-      if ((aHasBAsComp || bHasAAsComp || hasSharedChannel) && !isCrossRetailerBrand) {
-        finalRelType = 'competitor';
-        finalRelKey = '同业竞争';
-        if (targetReportId > bReportId) {
-          sourceReportId = bReportId;
-          targetReportIdCol = targetReportId;
+      // 优先级 1: 竞争关系 (competitor) — 必须存在同国家交集
+      if (inSameMarket) {
+        const aHasBAsComp = bPrimaryId && currentEntMap.has(bPrimaryId) && currentEntMap.get(bPrimaryId)!.role === 'competitor';
+        const bHasAAsComp = primaryEntityIdA && entMapB.has(primaryEntityIdA) && entMapB.get(primaryEntityIdA)!.role === 'competitor';
+
+        const productsA = Array.from(currentEntMap.values())
+          .filter(ent => ent.role === 'product' || ent.entity_type === 'product')
+          .map(ent => ent.canonical_name.toLowerCase().trim());
+        const productsB = Array.from(entMapB.values())
+          .filter(ent => ent.role === 'product' || ent.entity_type === 'product')
+          .map(ent => ent.canonical_name.toLowerCase().trim());
+        const hasIntersectingProduct = productsA.some(p => productsB.includes(p));
+
+        const hasSharedChannel = hasIntersectingProduct && Array.from(currentEntMap.entries()).some(([entIdA, dataA]) => {
+          if (dataA.role === 'channel') {
+            const dataB = entMapB.get(entIdA);
+            return dataB && dataB.role === 'channel' && entIdA !== primaryEntityIdA && entIdA !== bPrimaryId;
+          }
+          return false;
+        });
+
+        const isCrossRetailerBrand = (isRetailerA !== isRetailerB);
+
+        if ((aHasBAsComp || bHasAAsComp || hasSharedChannel) && !isCrossRetailerBrand) {
+          finalRelType = 'competitor';
+          finalRelKey = '同业竞争';
+          if (targetReportId > bReportId) {
+            sourceReportId = bReportId;
+            targetReportIdCol = targetReportId;
+          }
         }
       }
 
-      // 优先级 2: 供销关系 (supplier) — 优先级第二！不受市场限制
+      // 优先级 2: 供销关系 (supplier)
+      // 显式标注的 supplier/customer 允许跨国；仅由零售商 channel 推导的供销必须同国家
       if (!finalRelType) {
         const isBothRetailers = isRetailerA && isRetailerB;
 
@@ -270,27 +319,27 @@ export async function computeRelationsForReport(
           let isASupplierOfB = false;
           let isBSupplierOfA = false;
 
-          if (bPrimaryId) {
-            const entInA = findEntityInReport(currentEntMap, bPrimaryId, bPrimaryName);
+          if (bPrimaryId || bPrimaryName) {
+            const entInA = findEntityInReport(currentEntMap, bPrimaryId || '', bPrimaryName);
             if (entInA) {
               if (entInA.role === 'supplier') {
                 isBSupplierOfA = true;
               } else if (entInA.role === 'customer') {
                 isASupplierOfB = true;
-              } else if (entInA.role === 'channel' && isRetailerB) {
+              } else if (inSameMarket && entInA.role === 'channel' && isRetailerB) {
                 isASupplierOfB = true;
               }
             }
           }
 
-          if (primaryEntityIdA) {
-            const entInB = findEntityInReport(entMapB, primaryEntityIdA, primaryEntNameA);
+          if (primaryEntityIdA || primaryEntNameA) {
+            const entInB = findEntityInReport(entMapB, primaryEntityIdA || '', primaryEntNameA);
             if (entInB) {
               if (entInB.role === 'supplier') {
                 isASupplierOfB = true;
               } else if (entInB.role === 'customer') {
                 isBSupplierOfA = true;
-              } else if (entInB.role === 'channel' && isRetailerA) {
+              } else if (inSameMarket && entInB.role === 'channel' && isRetailerA) {
                 isBSupplierOfA = true;
               }
             }
@@ -310,15 +359,21 @@ export async function computeRelationsForReport(
         }
       }
 
-      // 优先级 3: 涉及关系 (mention) — 最低兜底，且增加市场限制
+      // 优先级 3: 涉及关系 (mention) — 必须同国家；仅互提主体或共享共同渠道（去掉共享产品大类等无关实体共现）
       if (!finalRelType && inSameMarket) {
         const mentionsEachOther =
-          (bPrimaryId && findEntityInReport(currentEntMap, bPrimaryId, bPrimaryName) !== null) ||
-          (primaryEntityIdA && findEntityInReport(entMapB, primaryEntityIdA, primaryEntNameA) !== null);
+          Boolean((bPrimaryId || bPrimaryName) && findEntityInReport(currentEntMap, bPrimaryId || '', bPrimaryName) !== null) ||
+          Boolean((primaryEntityIdA || primaryEntNameA) && findEntityInReport(entMapB, primaryEntityIdA || '', primaryEntNameA) !== null);
 
-        const hasSharedEntity = Array.from(currentEntMap.keys()).some(entIdA => entMapB.has(entIdA));
+        const hasSharedChannel = Array.from(currentEntMap.entries()).some(([entIdA, dataA]) => {
+          if (dataA.role === 'channel' && entIdA !== primaryEntityIdA && entIdA !== bPrimaryId) {
+            const dataB = entMapB.get(entIdA);
+            return Boolean(dataB && dataB.role === 'channel');
+          }
+          return false;
+        });
 
-        if (mentionsEachOther || hasSharedEntity) {
+        if (mentionsEachOther || hasSharedChannel) {
           finalRelType = 'mention';
           finalRelKey = '涉及关系';
           if (targetReportId > bReportId) {
@@ -331,11 +386,24 @@ export async function computeRelationsForReport(
 
     // 如果生成了有效的关系，写入数据库 relations 表
     if (finalRelType) {
+      let relationMarketRegion: string;
+      if (commonCountries.length > 0) {
+        relationMarketRegion = commonCountries.join(', ');
+      } else {
+        const combinedCountries = Array.from(
+          new Set([
+            ...extractSpecificCountries(targetMarketRegion, resolvedTargetCountries),
+            ...extractSpecificCountries(bMarketRegion, bCountries)
+          ])
+        );
+        relationMarketRegion = combinedCountries.length > 0 ? combinedCountries.join(', ') : '跨国';
+      }
+
       await dbClient.query(
         `INSERT INTO relations (report_id_a, report_id_b, relation_key, market_region, relation_type)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (report_id_a, report_id_b, relation_key) DO UPDATE SET relation_type = EXCLUDED.relation_type`,
-        [sourceReportId, targetReportIdCol, finalRelKey, targetMarketRegion || '全球', finalRelType]
+         ON CONFLICT (report_id_a, report_id_b, relation_key) DO UPDATE SET relation_type = EXCLUDED.relation_type, market_region = EXCLUDED.market_region`,
+        [sourceReportId, targetReportIdCol, finalRelKey, relationMarketRegion, finalRelType]
       );
     }
   }
@@ -349,9 +417,15 @@ export async function recalculateAllRelations(dbClient: PoolClient): Promise<{ t
     // 1. 清空 relations 表
     await dbClient.query('TRUNCATE TABLE relations');
 
-    // 2. 获取所有报告
+    // 2. 获取所有报告及其规范国家
     const reportsRes = await dbClient.query(
-      `SELECT r.id, r.category, r.market_region, r.primary_entity_id, e.canonical_name AS primary_name
+      `SELECT r.id, r.category, r.market_region, r.primary_entity_id, e.canonical_name AS primary_name,
+              COALESCE((
+                SELECT ARRAY_AGG(c.name)
+                FROM report_countries rc
+                JOIN countries c ON rc.country_id = c.id
+                WHERE rc.report_id = r.id
+              ), ARRAY[]::text[]) AS countries
        FROM reports r
        LEFT JOIN entities e ON r.primary_entity_id = e.id`
     );
@@ -388,15 +462,17 @@ export async function recalculateAllRelations(dbClient: PoolClient): Promise<{ t
     for (const rep of reports) {
       const currentEntMap = allEntsMap.get(rep.id) || new Map();
       const primaryName = rep.primary_name ? rep.primary_name.toLowerCase().trim() : '';
+      const repCountries: string[] = Array.isArray(rep.countries) ? rep.countries : [];
 
       await computeRelationsForReport(
         rep.id,
         rep.category || 'customer',
-        rep.market_region || '全球',
+        rep.market_region || '',
         currentEntMap,
         primaryName,
         rep.primary_entity_id,
-        dbClient
+        dbClient,
+        repCountries
       );
     }
 

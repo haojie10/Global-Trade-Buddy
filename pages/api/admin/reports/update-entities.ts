@@ -4,7 +4,7 @@ import { withDb } from '../../../../lib/api-handler';
 import { requireAdmin } from '../../../../lib/auth';
 import { extractAndNormalizeEntities } from '../../../../lib/entity-extractor';
 import { computeRelationsForReport, ReportEntityItem } from '../../../../lib/relation-calculator';
-import { filterCountriesOnly } from '../../../../lib/country-helpers';
+import { filterCountriesOnly, extractSpecificCountries } from '../../../../lib/country-helpers';
 
 async function updateEntitiesHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   const session = requireAdmin(req);
@@ -142,27 +142,19 @@ async function updateEntitiesHandler(req: NextApiRequest, res: NextApiResponse, 
       [primaryEntityId, marketRegion, reportId]
     );
 
-    // 5.1 根据 marketRegion 精确识别并自动关联 report_countries 具体国家标签
-    if (marketRegion && marketRegion !== '全球') {
-      const allCountriesRes = await dbClient.query('SELECT id, name FROM countries');
-      const searchLower = marketRegion.toLowerCase();
-      const matchedCtyIds = new Set<string>();
-
-      for (const cty of allCountriesRes.rows) {
-        const cName = cty.name.toLowerCase();
-        if (searchLower.includes(cName)) {
-          matchedCtyIds.add(cty.id);
-        }
-      }
-
-      if (matchedCtyIds.size > 0) {
-        await dbClient.query('DELETE FROM report_countries WHERE report_id = $1', [reportId]);
-        for (const ctyId of Array.from(matchedCtyIds)) {
-          await dbClient.query(
-            'INSERT INTO report_countries (report_id, country_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-            [reportId, ctyId]
-          );
-        }
+    // 5.1 根据 marketRegion 精确识别并同步 report_countries 具体国家标签（改回“全球”或大洲时清空旧具体国家）
+    const specificCountries = extractSpecificCountries(marketRegion);
+    await dbClient.query('DELETE FROM report_countries WHERE report_id = $1', [reportId]);
+    if (specificCountries.length > 0) {
+      const matchedRes = await dbClient.query(
+        'SELECT id FROM countries WHERE name = ANY($1::text[])',
+        [specificCountries]
+      );
+      for (const row of matchedRes.rows) {
+        await dbClient.query(
+          'INSERT INTO report_countries (report_id, country_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [reportId, row.id]
+        );
       }
     }
 
