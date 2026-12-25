@@ -1,7 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
-import { sendMail } from '../../../lib/email';
+import { getSesTemplateId, sendMail } from '../../../lib/email';
 import { requireAgentRole } from '../../../lib/agent-auth';
 
 async function handler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
@@ -58,9 +58,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse, dbClient: Pool
           return 'https://marketgraphic.cn';
         };
         const reportLink = `${getValidSiteUrl()}/reports/${newReport.id}`;
+        const reportTemplateId = getSesTemplateId('TENCENT_SES_TEMPLATE_REPORT_READY');
         sendMail({
           to: notifyEmail,
           subject: `【GlobalTradeBuddy】您定制的《${title}》研报已生成上线！`,
+          ...(reportTemplateId
+            ? {
+                sesTemplate: {
+                  templateId: reportTemplateId,
+                  templateData: {
+                    reportTitle: `《${title}》`,
+                    reportId: String(newReport.id),
+                  },
+                },
+              }
+            : {}),
           html: `
             <div style="font-family: system-ui, sans-serif; padding: 24px; background: #f8fafc; color: #0f172a;">
               <h2 style="color: #0284c7;">您的 AI 智友研报已准备就绪</h2>

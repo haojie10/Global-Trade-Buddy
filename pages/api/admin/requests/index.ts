@@ -2,7 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../../lib/api-handler';
 import { requireAdmin } from '../../../../lib/auth';
-import { sendMail } from '../../../../lib/email';
+import { getSesTemplateId, sendMail } from '../../../../lib/email';
 
 const CREATE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS custom_report_requests (
@@ -209,10 +209,22 @@ async function requestsHandler(req: NextApiRequest, res: NextApiResponse, dbClie
           </div>
         `;
 
+        const reportTemplateId = getSesTemplateId('TENCENT_SES_TEMPLATE_REPORT_READY');
         await sendMail({
           to: updatedRecord.contact_email,
           subject: emailSubject,
-          html: emailHtml
+          html: emailHtml,
+          ...(reportTemplateId
+            ? {
+                sesTemplate: {
+                  templateId: reportTemplateId,
+                  templateData: {
+                    reportTitle,
+                    reportId: String(updatedRecord.report_id),
+                  },
+                },
+              }
+            : {}),
         });
         console.log(`[admin/requests] 已发送研报完成邮件给: ${updatedRecord.contact_email}`);
       } catch (emailErr) {

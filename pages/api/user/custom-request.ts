@@ -2,7 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
 import { getSession } from '../../../lib/auth';
-import { sendMail } from '../../../lib/email';
+import { getSesTemplateId, sendMail } from '../../../lib/email';
 
 const CREATE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS custom_report_requests (
@@ -84,36 +84,63 @@ async function handler(
   if (adminEmail) {
     let typeTitle = '用户需求';
     let detailHtml = '';
+    let requestSubject = '用户新提交';
 
     if (requestType === 'category_insight') {
       typeTitle = '【品类调研定制】';
+      const channel = payload.target_channel || payload.channel || '未填写';
+      const product = payload.product_name || payload.productName || '未填写';
+      const market = payload.category_market || payload.market || '未填写';
       detailHtml = `
-        <p style="margin: 6px 0;"><strong>目标销售渠道：</strong>${payload.target_channel || payload.channel || '未填写'}</p>
-        <p style="margin: 6px 0;"><strong>具体产品品类：</strong>${payload.product_name || payload.productName || '未填写'}</p>
-        <p style="margin: 6px 0;"><strong>目标国家市场：</strong>${payload.category_market || payload.market || '未填写'}</p>
+        <p style="margin: 6px 0;"><strong>目标销售渠道：</strong>${channel}</p>
+        <p style="margin: 6px 0;"><strong>具体产品品类：</strong>${product}</p>
+        <p style="margin: 6px 0;"><strong>目标国家市场：</strong>${market}</p>
       `;
+      requestSubject = `${channel} - ${product} (${market})`;
     } else if (requestType === 'company_insight') {
       typeTitle = '【企业战略洞察定制】';
+      const companyName = payload.company_name || payload.companyName || '未填写';
+      const companyUrl = payload.company_url || payload.companyUrl || '未提供';
+      const companyMarket = payload.company_market || payload.market || '未填写';
       detailHtml = `
-        <p style="margin: 6px 0;"><strong>目标企业名称：</strong>${payload.company_name || payload.companyName || '未填写'}</p>
-        <p style="margin: 6px 0;"><strong>企业官方网址：</strong>${payload.company_url || payload.companyUrl || '未提供'}</p>
-        <p style="margin: 6px 0;"><strong>主要运营市场：</strong>${payload.company_market || payload.market || '未填写'}</p>
+        <p style="margin: 6px 0;"><strong>目标企业名称：</strong>${companyName}</p>
+        <p style="margin: 6px 0;"><strong>企业官方网址：</strong>${companyUrl}</p>
+        <p style="margin: 6px 0;"><strong>主要运营市场：</strong>${companyMarket}</p>
       `;
+      requestSubject = `${companyName} (${companyMarket})`;
     } else {
       typeTitle = '【产品问题与建议反馈】';
+      const fbCategory = payload.category || '通用建议';
+      const fbContent = payload.content || '无具体内容';
       detailHtml = `
-        <p style="margin: 6px 0;"><strong>反馈分类：</strong><span style="background: #f1f5f9; padding: 2px 8px; border-radius: 4px;">${payload.category || '通用建议'}</span></p>
+        <p style="margin: 6px 0;"><strong>反馈分类：</strong><span style="background: #f1f5f9; padding: 2px 8px; border-radius: 4px;">${fbCategory}</span></p>
         <p style="margin: 6px 0;"><strong>反馈详细内容：</strong></p>
-        <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 14px; color: #334155;">${payload.content || '无具体内容'}</div>
+        <div style="background: #ffffff; border: 1px solid #e2e8f0; padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 14px; color: #334155;">${fbContent}</div>
       `;
+      requestSubject = fbCategory;
     }
 
     const siteUrl = process.env.GTB_API_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://marketgraphic.cn';
     const adminManageUrl = `${siteUrl.replace(/\/+$/, '')}/admin/requests`;
+    const submitTime = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+    const adminTemplateId = getSesTemplateId('TENCENT_SES_TEMPLATE_ADMIN_NOTICE');
 
     sendMail({
       to: adminEmail,
       subject: `【GTB 管理员提醒】收到新${typeTitle}`,
+      ...(adminTemplateId
+        ? {
+            sesTemplate: {
+              templateId: adminTemplateId,
+              templateData: {
+                requestType: typeTitle,
+                requestSubject,
+                userEmail: finalEmail,
+                submitTime,
+              },
+            },
+          }
+        : {}),
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px;">

@@ -3,7 +3,7 @@ import { PoolClient } from 'pg';
 import crypto from 'crypto';
 import { withDb } from '../../../lib/api-handler';
 import { checkRateLimit } from '../../../lib/rate-limit';
-import nodemailer from 'nodemailer';
+import { getSesTemplateId, isEmailServiceConfigured, sendMail } from '../../../lib/email';
 
 async function sendCodeHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   // IP 级限流：1 分钟最多 5 次（防止脚本批量轰炸 SMTP）
@@ -43,27 +43,22 @@ async function sendCodeHandler(req: NextApiRequest, res: NextApiResponse, dbClie
     [email, code, expiredAt]
   );
 
-  // 3. 读取 SMTP 配置
-  const host = process.env.SMTP_HOST;
-  const port = process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT) : 465;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-
-  // 4. 发送邮件（包含假发信回退逻辑）
-  if (host && user && pass) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        auth: { user, pass }
-      });
-
-      const mailOptions = {
-        from: `"外贸智友" <${user}>`,
-        to: email,
-        subject: '【外贸智友】您的注册验证码',
-        html: `
+  // 3. 检查发信通道并统一通过 lib/email 发送（优先腾讯云 SES API，失败回退 SMTP）
+  if (isEmailServiceConfigured()) {
+    const verifyTemplateId = getSesTemplateId('TENCENT_SES_TEMPLATE_VERIFY_CODE');
+    const sent = await sendMail({
+      to: email,
+      fromName: '外贸智友',
+      subject: '【外贸智友】您的注册验证码',
+      ...(verifyTemplateId
+        ? {
+            sesTemplate: {
+              templateId: verifyTemplateId,
+              templateData: { code },
+            },
+          }
+        : {}),
+      html: `
           <div style="font-family: system-ui, -apple-system, sans-serif; padding: 24px; color: #1e293b; background-color: #f8fafc; border-radius: 8px;">
             <h2 style="color: #ff641e; font-weight: 500; margin-bottom: 16px;">欢迎注册外贸智友！</h2>
             <p style="font-size: 0.95rem; line-height: 1.6; color: #475569;">您好，感谢您选择外贸智友。您的账户注册验证码如下：</p>
@@ -72,24 +67,23 @@ async function sendCodeHandler(req: NextApiRequest, res: NextApiResponse, dbClie
             </div>
             <p style="font-size: 0.85rem; color: #64748b; line-height: 1.6;">验证码 10 分钟内有效，请勿泄露给他人。如果您没有请求此验证码，请忽略本邮件。</p>
           </div>
-        `
-      };
+        `,
+    });
 
-      await transporter.sendMail(mailOptions);
+    if (sent) {
       return res.status(200).json({ success: true, message: '验证码已发送至您的邮箱' });
-    } catch (err: any) {
-      console.error('发送 SMTP 邮件失败:', err.message);
-      // 生产环境严格失败，禁止把验证码打到日志；开发环境降级打印仅供本地调试
-      if (process.env.NODE_ENV === 'production') {
-        return res.status(500).json({ error: '邮件服务暂时不可用，请稍后再试' });
-      }
-      console.log(`[DEV SMTP FALLBACK] Verification code for ${email} is: ${code}`);
-      return res.status(200).json({
-        success: true,
-        message: '验证码已发送至您的邮箱（开发回退模式）',
-        devMode: true
-      });
     }
+
+    // 生产环境严格失败，禁止把验证码打到日志；开发环境降级打印仅供本地调试
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(500).json({ error: '邮件服务暂时不可用，请稍后再试' });
+    }
+    console.log(`[DEV SMTP FALLBACK] Verification code for ${email} is: ${code}`);
+    return res.status(200).json({
+      success: true,
+      message: '验证码已发送至您的邮箱（开发回退模式）',
+      devMode: true
+    });
   } else {
     // 未配置 SMTP：生产环境直接失败，开发环境降级打印
     if (process.env.NODE_ENV === 'production') {

@@ -1,7 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
 import { withDb } from '../../../lib/api-handler';
-import { sendMail } from '../../../lib/email';
+import { getSesTemplateId, sendMail } from '../../../lib/email';
 import { requireAgentRole } from '../../../lib/agent-auth';
 
 async function agentCustomRequestsHandler(
@@ -128,10 +128,22 @@ async function agentCustomRequestsHandler(
           </div>
         `;
 
+        const reportTemplateId = getSesTemplateId('TENCENT_SES_TEMPLATE_REPORT_READY');
         await sendMail({
           to: updatedRecord.contact_email,
           subject: emailSubject,
-          html: emailHtml
+          html: emailHtml,
+          ...(reportTemplateId
+            ? {
+                sesTemplate: {
+                  templateId: reportTemplateId,
+                  templateData: {
+                    reportTitle,
+                    reportId: String(updatedRecord.report_id),
+                  },
+                },
+              }
+            : {}),
         });
         console.log(`[agent-custom-requests] 已成功发送研报完成邮件给: ${updatedRecord.contact_email}`);
       } catch (emailErr) {
