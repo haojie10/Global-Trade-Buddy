@@ -3,11 +3,13 @@ import {
   extractApexDomain,
   extractDomainSld,
   extractHeadMeta,
+  extractNormalizedCountries,
   formatTaskCompanyNameWithCountry,
   matchCompetitorToReport,
   matchCompetitorToTask,
   normalizeEntityName,
   splitAliasesMeta,
+  stripDiacritics,
   stripParentheses,
   type ReportCandidate,
   type TaskCandidate,
@@ -73,8 +75,9 @@ export interface MatchedCompetitorReport {
   reportId: string;
   reportTitle: string;
   reportUrl: string;
-  matchTier: 1 | 2;
+  matchTier: 1 | 2 | 3;
   matchReason: string;
+  relationRole?: 'competitor' | 'supplier' | 'sister_parent';
   linkInjected?: boolean;
 }
 
@@ -90,18 +93,10 @@ function getDefaultSingleCountry(defaultCountry: string): string {
   return first || '全球';
 }
 
-/**
- * 解析竞争对手元数据字符串
- * 支持以下格式：
- * 1. 基础逗号分隔: "TEDi, Europris, Normal, Flying Tiger Copenhagen"
- * 2. 增强竖线/详情格式: "TEDi|德国|https://tedi.com|折扣零售商, Europris|挪威|https://europris.no|杂货连锁"
- *    管道段位: 名称|国家|网站|简介（后三段均可省略；同时兼容无逗号连续管道拼接的 4 段组）
- */
-export function parseCompetitorString(rawCompetitors: string, defaultCountry = '全球'): CompetitorInput[] {
-  if (!rawCompetitors || !rawCompetitors.trim()) return [];
+function parseEntityListInternal(rawText: string, fallbackCountry?: string): CompetitorInput[] {
+  if (!rawText || !rawText.trim()) return [];
 
-  const fallbackCountry = getDefaultSingleCountry(defaultCountry);
-  const items = rawCompetitors
+  const items = rawText
     .split(/,|，|\n/)
     .map(s => s.trim())
     .filter(Boolean);
@@ -144,13 +139,26 @@ export function parseCompetitorString(rawCompetitors: string, defaultCountry = '
         results.push({
           name,
           rawName: item,
-          country: fallbackCountry,
+          ...(fallbackCountry ? { country: fallbackCountry } : {}),
         });
       }
     }
   }
 
   return results;
+}
+
+/**
+ * 解析竞争对手元数据字符串
+ * 支持以下格式：
+ * 1. 基础逗号分隔: "TEDi, Europris, Normal, Flying Tiger Copenhagen"
+ * 2. 增强竖线/详情格式: "TEDi|德国|https://tedi.com|折扣零售商, Europris|挪威|https://europris.no|杂货连锁"
+ *    管道段位: 名称|国家|网站|简介（后三段均可省略；同时兼容无逗号连续管道拼接的 4 段组）
+ */
+export function parseCompetitorString(rawCompetitors: string, defaultCountry = '全球'): CompetitorInput[] {
+  if (!rawCompetitors || !rawCompetitors.trim()) return [];
+  const fallbackCountry = getDefaultSingleCountry(defaultCountry);
+  return parseEntityListInternal(rawCompetitors, fallbackCountry);
 }
 
 function buildSqlRecallPatterns(comp: CompetitorInput): { namePatterns: string[]; domainPattern: string | null } {
@@ -200,6 +208,76 @@ function mergeRowAliases(row: any): string[] {
   if (Array.isArray(row.entity_aliases)) row.entity_aliases.forEach(push);
   splitAliasesMeta(extractHeadMeta(row.head_html, 'company_aliases')).forEach(push);
   return aliases;
+}
+
+async function recallCandidateReports(
+  dbClient: PoolClient,
+  namePatterns: string[],
+  domainPattern: string | null,
+  sourceReportId: string
+): Promise<any[]> {
+  // NOTE: 采用 UNION 分支召回 + 结构化列（严禁在 WHERE 中对 content_html 做 SUBSTRING 全表 TOAST 解压）
+  // 配合各表的 pg_trgm GIN 索引，将查询从全库扫描降为毫秒级索引命中
+  const candidateReportsRes = await dbClient.query(
+    `WITH candidate_ids AS (
+       SELECT id FROM (
+         SELECT re2.report_id AS id
+         FROM entities e2
+         JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
+         JOIN reports r2 ON r2.id = re2.report_id
+         WHERE r2.category = 'customer'
+           AND r2.id <> $3::uuid
+           AND e2.canonical_name ILIKE ANY($1::text[])
+         UNION
+         SELECT re2.report_id AS id
+         FROM entities e2
+         JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
+         JOIN reports r2 ON r2.id = re2.report_id
+         WHERE $2::text IS NOT NULL
+           AND r2.category = 'customer'
+           AND r2.id <> $3::uuid
+           AND e2.website ILIKE $2
+         UNION
+         SELECT re2.report_id AS id
+         FROM entity_aliases ea2
+         JOIN report_entities re2 ON re2.entity_id = ea2.entity_id AND re2.role = 'primary'
+         JOIN reports r2 ON r2.id = re2.report_id
+         WHERE r2.category = 'customer'
+           AND r2.id <> $3::uuid
+           AND ea2.alias_name ILIKE ANY($1::text[])
+         UNION
+         SELECT rea2.report_id AS id
+         FROM report_entity_aliases rea2
+         JOIN report_entities re2 ON re2.report_id = rea2.report_id AND re2.entity_id = rea2.entity_id AND re2.role = 'primary'
+         JOIN reports r2 ON r2.id = rea2.report_id
+         WHERE r2.category = 'customer'
+           AND r2.id <> $3::uuid
+           AND rea2.alias_name ILIKE ANY($1::text[])
+         UNION
+         SELECT r2.id
+         FROM reports r2
+         WHERE r2.category = 'customer'
+           AND r2.id <> $3::uuid
+           AND r2.title ILIKE ANY($1::text[])
+       ) matched
+       LIMIT 50
+     )
+     SELECT r.id, r.title, r.market_region,
+            e.canonical_name AS primary_company,
+            e.website AS entity_website,
+            ARRAY_REMOVE(ARRAY_AGG(DISTINCT ea.alias_name), NULL) AS entity_aliases,
+            ARRAY_REMOVE(ARRAY_AGG(DISTINCT rea.alias_name), NULL) AS report_aliases,
+            SUBSTRING(r.content_html, 1, 6000) AS head_html
+     FROM candidate_ids c
+     JOIN reports r ON r.id = c.id
+     LEFT JOIN report_entities re ON r.id = re.report_id AND re.role = 'primary'
+     LEFT JOIN entities e ON re.entity_id = e.id
+     LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
+     LEFT JOIN report_entity_aliases rea ON r.id = rea.report_id AND rea.entity_id = e.id
+     GROUP BY r.id, e.id`,
+    [namePatterns, domainPattern, sourceReportId]
+  );
+  return candidateReportsRes.rows;
 }
 
 /**
@@ -253,70 +331,15 @@ export async function discoverAndQueueCompetitors(
     let hasCrossCountryConflict = false;
 
     // 2. 宽召回 reports 中可能相关的客户报告，再用三要素判定器精准消歧
-    // NOTE: 采用 UNION 分支召回 + 结构化列（严禁在 WHERE 中对 content_html 做 SUBSTRING 全表 TOAST 解压）
-    // 配合各表的 pg_trgm GIN 索引，将查询从全库扫描降为毫秒级索引命中
-    const candidateReportsRes = await dbClient.query(
-      `WITH candidate_ids AS (
-         SELECT id FROM (
-           SELECT re2.report_id AS id
-           FROM entities e2
-           JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
-           JOIN reports r2 ON r2.id = re2.report_id
-           WHERE r2.category = 'customer'
-             AND r2.id <> $3::uuid
-             AND e2.canonical_name ILIKE ANY($1::text[])
-           UNION
-           SELECT re2.report_id AS id
-           FROM entities e2
-           JOIN report_entities re2 ON re2.entity_id = e2.id AND re2.role = 'primary'
-           JOIN reports r2 ON r2.id = re2.report_id
-           WHERE $2::text IS NOT NULL
-             AND r2.category = 'customer'
-             AND r2.id <> $3::uuid
-             AND e2.website ILIKE $2
-           UNION
-           SELECT re2.report_id AS id
-           FROM entity_aliases ea2
-           JOIN report_entities re2 ON re2.entity_id = ea2.entity_id AND re2.role = 'primary'
-           JOIN reports r2 ON r2.id = re2.report_id
-           WHERE r2.category = 'customer'
-             AND r2.id <> $3::uuid
-             AND ea2.alias_name ILIKE ANY($1::text[])
-           UNION
-           SELECT rea2.report_id AS id
-           FROM report_entity_aliases rea2
-           JOIN report_entities re2 ON re2.report_id = rea2.report_id AND re2.entity_id = rea2.entity_id AND re2.role = 'primary'
-           JOIN reports r2 ON r2.id = rea2.report_id
-           WHERE r2.category = 'customer'
-             AND r2.id <> $3::uuid
-             AND rea2.alias_name ILIKE ANY($1::text[])
-           UNION
-           SELECT r2.id
-           FROM reports r2
-           WHERE r2.category = 'customer'
-             AND r2.id <> $3::uuid
-             AND r2.title ILIKE ANY($1::text[])
-         ) matched
-         LIMIT 50
-       )
-       SELECT r.id, r.title, r.market_region,
-              e.canonical_name AS primary_company,
-              e.website AS entity_website,
-              ARRAY_REMOVE(ARRAY_AGG(DISTINCT ea.alias_name), NULL) AS entity_aliases,
-              ARRAY_REMOVE(ARRAY_AGG(DISTINCT rea.alias_name), NULL) AS report_aliases,
-              SUBSTRING(r.content_html, 1, 6000) AS head_html
-       FROM candidate_ids c
-       JOIN reports r ON r.id = c.id
-       LEFT JOIN report_entities re ON r.id = re.report_id AND re.role = 'primary'
-       LEFT JOIN entities e ON re.entity_id = e.id
-       LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
-       LEFT JOIN report_entity_aliases rea ON r.id = rea.report_id AND rea.entity_id = e.id
-       GROUP BY r.id, e.id`,
-      [namePatterns, domainPattern, sourceReportId]
+    const candidateRows = await recallCandidateReports(
+      dbClient,
+      namePatterns,
+      domainPattern,
+      sourceReportId
     );
 
     let bestReportMatch: { row: any; tier: 1 | 2; reason: string } | null = null;
-    for (const row of candidateReportsRes.rows) {
+    for (const row of candidateRows) {
       const candidate: ReportCandidate = {
         id: row.id,
         title: row.title,
@@ -350,6 +373,7 @@ export async function discoverAndQueueCompetitors(
         reportUrl: `${baseUrl}/reports/${repId}`,
         matchTier: bestReportMatch.tier,
         matchReason: bestReportMatch.reason,
+        relationRole: 'competitor',
       });
       skipped.push(`${compName} (已有正式报告: ${repId}, ${bestReportMatch.reason})`);
       continue;
@@ -429,4 +453,152 @@ export async function discoverAndQueueCompetitors(
   }
 
   return { added, skipped, matched };
+}
+
+/**
+ * 为供应商、母公司、姐妹公司等非竞品关联方匹配平台既有客户报告（仅用于正文超链接补注，不写入 research_tasks 裂变池）。
+ * 规则与 publish_report.py (auto_link_entities) 完全对齐：
+ * - 若带国家或官网上下文（支持 `名称|国家|网站` 格式）：走 Tier 1 / Tier 2 三要素消歧；
+ * - 若无国家且无官网：走 Tier 3 严格保护（清洗后有效字长 >= 4，且命中的候选报告主市场国必须唯一无跨国歧义）。
+ */
+export async function matchRelatedEntitiesForLinking(
+  dbClient: PoolClient,
+  groups: Array<{ raw: string; role: 'supplier' | 'sister_parent' }>,
+  sourceCompanyName: string,
+  sourceReportId: string,
+  sourceCompanyWebsite?: string
+): Promise<MatchedCompetitorReport[]> {
+  const parsedItems: Array<CompetitorInput & { role: 'supplier' | 'sister_parent' }> = [];
+  const seenKeys = new Set<string>();
+
+  for (const group of groups) {
+    if (!group.raw || !group.raw.trim()) continue;
+    // 不强行把当前报告所在国家注入为供应商/母姐妹公司的默认国家（跨国集团/海外供应商常属不同国家）
+    const items = parseEntityListInternal(group.raw, undefined);
+    for (const item of items) {
+      const dedupKey = normalizeEntityName(stripParentheses(item.rawName || item.name));
+      if (!dedupKey || seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+      parsedItems.push({ ...item, role: group.role });
+    }
+  }
+
+  if (parsedItems.length === 0) return [];
+
+  const baseUrl = (process.env.SITE_URL || 'https://marketgraphic.cn').replace(/\/+$/, '');
+  const sourceNorm = normalizeEntityName(stripParentheses(sourceCompanyName));
+  const sourceDomain = extractApexDomain(sourceCompanyWebsite);
+  const matched: MatchedCompetitorReport[] = [];
+
+  for (const ent of parsedItems) {
+    const entName = ent.name;
+    const rawName = ent.rawName || entName;
+    const primaryName = stripParentheses(rawName) || entName;
+    const entNorm = normalizeEntityName(primaryName);
+    const entDomain = extractApexDomain(ent.website);
+
+    // 1. 跳过自链（与当前报告主体同名或同根域名）
+    if (
+      (sourceNorm && entNorm && entNorm === sourceNorm) ||
+      (sourceDomain && entDomain && entDomain === sourceDomain)
+    ) {
+      continue;
+    }
+
+    const hasContext = Boolean(ent.country || entDomain);
+    const cleanWordLen = stripDiacritics(primaryName)
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '')
+      .trim().length;
+
+    // Tier 3 保护：无国家无域名上下文时，有效字长必须 >= 4，防止短词误伤
+    if (!hasContext && cleanWordLen < 4) {
+      continue;
+    }
+
+    const { namePatterns, domainPattern } = buildSqlRecallPatterns(ent);
+    if (namePatterns.length === 0 && !domainPattern) continue;
+
+    const candidateRows = await recallCandidateReports(
+      dbClient,
+      namePatterns,
+      domainPattern,
+      sourceReportId
+    );
+    if (candidateRows.length === 0) continue;
+
+    const tier1Matches: Array<{ row: any; reason: string }> = [];
+    const tier2Matches: Array<{ row: any; reason: string }> = [];
+    const tier3Matches: Array<{ row: any; reason: string }> = [];
+
+    for (const row of candidateRows) {
+      const candidate: ReportCandidate = {
+        id: row.id,
+        title: row.title,
+        primaryCompany: row.primary_company,
+        marketRegion: row.market_region,
+        website: extractHeadMeta(row.head_html, 'company_website') || row.entity_website || null,
+        aliases: mergeRowAliases(row),
+      };
+
+      // 二次防自链兜底
+      const candDomain = extractApexDomain(candidate.website);
+      const candNorm = normalizeEntityName(stripParentheses(candidate.primaryCompany || candidate.title));
+      if (
+        (sourceDomain && candDomain && candDomain === sourceDomain) ||
+        (sourceNorm && candNorm && candNorm === sourceNorm)
+      ) {
+        continue;
+      }
+
+      const decision = matchCompetitorToReport(ent, candidate);
+      if (!decision.matched || !decision.tier) continue;
+
+      if (decision.tier === 1) {
+        tier1Matches.push({ row, reason: decision.reason });
+      } else if (hasContext) {
+        tier2Matches.push({ row, reason: decision.reason });
+      } else {
+        tier3Matches.push({
+          row,
+          reason: `Tier 3 (${ent.role}): 精确名称/别名命中且无跨国歧义`,
+        });
+      }
+    }
+
+    let selected: { row: any; tier: 1 | 2 | 3; reason: string } | null = null;
+    if (tier1Matches.length > 0) {
+      selected = { ...tier1Matches[0], tier: 1 };
+    } else if (tier2Matches.length > 0) {
+      selected = { ...tier2Matches[0], tier: 2 };
+    } else if (tier3Matches.length > 0) {
+      // 无国家/无域名上下文时，若命中多个不同主市场国的同名实体则存在跨国歧义，坚决不盲链
+      const distinctPrimaryCountries = new Set<string>();
+      for (const m of tier3Matches) {
+        const countries = extractNormalizedCountries(m.row.market_region, m.row.title);
+        if (countries.length > 0) distinctPrimaryCountries.add(countries[0]);
+      }
+      if (tier3Matches.length === 1 || distinctPrimaryCountries.size <= 1) {
+        selected = { ...tier3Matches[0], tier: 3 };
+      }
+    }
+
+    if (selected) {
+      const repId = selected.row.id;
+      const repTitle = selected.row.title || '';
+      matched.push({
+        competitor: entName,
+        rawCompetitor: rawName,
+        country: ent.country,
+        website: ent.website,
+        reportId: repId,
+        reportTitle: repTitle,
+        reportUrl: `${baseUrl}/reports/${repId}`,
+        matchTier: selected.tier,
+        matchReason: selected.reason,
+        relationRole: ent.role,
+      });
+    }
+  }
+
+  return matched;
 }

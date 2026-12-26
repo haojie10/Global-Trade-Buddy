@@ -774,11 +774,14 @@ export interface LinkBackfillTarget {
   reportId: string;
   reportTitle: string;
   reportUrl: string;
+  /** 是否优先在“竞品对比与市场定位”卡片区注入第 1 处链接（竞品默认 true，供应商/母姐妹公司传 false） */
+  preferCompetitorSection?: boolean;
 }
 
 /**
- * 后端超链接兜底替换：当竞品已由后端消歧命中平台既有报告、但正文尚未包含该报告超链接时，
- * 安全地在正文纯文本节点中补注平台报告跳转链接（跳过 <head> 及 <a>/<script>/<style>/<button>）。
+ * 后端超链接兜底替换：当竞品或关联企业（供应商/母公司/姐妹公司）已由后端消歧命中平台既有报告、
+ * 但正文尚未包含该报告超链接时，安全地在正文纯文本节点中补注平台报告跳转链接
+ * （跳过 <head> 及 <a>/<script>/<style>/<button>）。
  */
 export function injectMissingCompetitorLinks(
   htmlContent: string,
@@ -812,22 +815,25 @@ export function injectMissingCompetitorLinks(
     if (displayPatterns.length === 0) continue;
 
     let entityInjected = 0;
+    const preferCompSection = target.preferCompetitorSection !== false;
 
-    // 优先在“竞品对比与市场定位”卡片区注入 1 处
-    const compAnchor = bodyPart.match(/(竞品对比与市场定位[\s\S]*?)(?=<section\b|<!--\s*═+|$)/);
-    if (compAnchor && compAnchor.index !== undefined) {
-      const cStart = compAnchor.index;
-      const cEnd = cStart + compAnchor[1].length;
-      const segRes = injectLinksInSegment(
-        bodyPart.slice(cStart, cEnd),
-        displayPatterns,
-        target.reportUrl,
-        target.reportTitle,
-        1
-      );
-      if (segRes.injected > 0) {
-        bodyPart = bodyPart.slice(0, cStart) + segRes.html + bodyPart.slice(cEnd);
-        entityInjected += segRes.injected;
+    // 竞品优先在“竞品对比与市场定位”卡片区注入 1 处；供应商/母公司/姐妹公司按正文自然顺序注入
+    if (preferCompSection) {
+      const compAnchor = bodyPart.match(/(竞品对比与市场定位[\s\S]*?)(?=<section\b|<!--\s*═+|$)/);
+      if (compAnchor && compAnchor.index !== undefined) {
+        const cStart = compAnchor.index;
+        const cEnd = cStart + compAnchor[1].length;
+        const segRes = injectLinksInSegment(
+          bodyPart.slice(cStart, cEnd),
+          displayPatterns,
+          target.reportUrl,
+          target.reportTitle,
+          1
+        );
+        if (segRes.injected > 0) {
+          bodyPart = bodyPart.slice(0, cStart) + segRes.html + bodyPart.slice(cEnd);
+          entityInjected += segRes.injected;
+        }
       }
     }
 

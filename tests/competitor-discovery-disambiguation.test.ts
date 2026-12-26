@@ -398,6 +398,149 @@ describe('Kaufland (Germany) 端到端竞品裂变与后端超链接兜底闭环
     expect(res.skipped).toHaveLength(1);
     expect(mockDb.query).not.toHaveBeenCalled();
   });
+
+  it('供应商、母公司与姐妹公司自动补注正文超链接且不进入任务池，同时严格防短词与跨国歧义误链', async () => {
+    const insertedTasks: any[] = [];
+    const updatedReports: any[] = [];
+
+    const mockDb = {
+      query: vi.fn(async (sql: string, params: any[] = []) => {
+        if (sql.includes('WITH candidate_ids AS')) {
+          const patterns: string[] = params[0] || [];
+          const joined = patterns.join(' ').toLowerCase();
+          if (joined.includes('bosch')) {
+            return {
+              rows: [
+                {
+                  id: 'rep-bosch',
+                  title: 'Robert Bosch - 360° 企业战略情报报告',
+                  market_region: '德国',
+                  primary_company: 'Robert Bosch',
+                  entity_website: 'https://www.bosch.com',
+                  entity_aliases: ['Bosch'],
+                  report_aliases: [],
+                  head_html: '<meta name="company_website" content="https://www.bosch.com">',
+                },
+              ],
+            };
+          }
+          if (joined.includes('schwarz')) {
+            return {
+              rows: [
+                {
+                  id: 'rep-schwarz',
+                  title: 'Schwarz Gruppe - 360° 企业战略情报报告',
+                  market_region: '德国',
+                  primary_company: 'Schwarz Gruppe',
+                  entity_website: 'https://gruppe.schwarz',
+                  entity_aliases: ['Schwarz Group'],
+                  report_aliases: [],
+                  head_html: '<meta name="company_website" content="https://gruppe.schwarz">',
+                },
+              ],
+            };
+          }
+          if (joined.includes('lidl')) {
+            return {
+              rows: [
+                {
+                  id: 'rep-lidl',
+                  title: 'Lidl - 360° 企业战略情报报告',
+                  market_region: '德国, 法国',
+                  primary_company: 'Lidl',
+                  entity_website: 'https://www.lidl.de',
+                  entity_aliases: [],
+                  report_aliases: [],
+                  head_html: '<meta name="company_website" content="https://www.lidl.de">',
+                },
+              ],
+            };
+          }
+          if (joined.includes('aldi')) {
+            // 跨国同名冲突：库里同时有美国和德国两个 ALDI
+            return {
+              rows: [
+                {
+                  id: 'rep-aldi-us',
+                  title: 'ALDI (US) - 360° 企业战略情报报告',
+                  market_region: '美国',
+                  primary_company: 'ALDI (US)',
+                  entity_website: 'https://www.aldi.us',
+                  entity_aliases: ['ALDI'],
+                  report_aliases: [],
+                  head_html: '',
+                },
+                {
+                  id: 'rep-aldi-de',
+                  title: 'ALDI (Germany) - 360° 企业战略情报报告',
+                  market_region: '德国',
+                  primary_company: 'ALDI (Germany)',
+                  entity_website: 'https://www.aldi.de',
+                  entity_aliases: ['ALDI'],
+                  report_aliases: [],
+                  head_html: '',
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }
+
+        if (sql.includes('INSERT INTO research_tasks')) {
+          insertedTasks.push(params);
+          return { rows: [] };
+        }
+
+        if (sql.includes('UPDATE reports SET content_html')) {
+          updatedReports.push({ html: params[0], id: params[1] });
+          return { rows: [] };
+        }
+
+        return { rows: [] };
+      }),
+    } as unknown as PoolClient;
+
+    const html = `<!DOCTYPE html><html><head>
+      <title>Kaufland (Germany) - 360° 企业战略情报报告</title>
+      <meta name="company_name" content="Kaufland">
+      <meta name="suppliers" content="Robert Bosch, 3M, ALDI">
+      <meta name="sister_parents" content="Schwarz Gruppe, Lidl, Kaufland">
+    </head><body>
+      <section><h2>股权与集团架构</h2><p>Kaufland 隶属于 Schwarz Gruppe，与姐妹品牌 Lidl 共享欧洲物流网络。</p></section>
+      <section><h2>核心供应链</h2><p>核心设备由 Robert Bosch 提供，辅料合作方包括 3M 与 ALDI。</p></section>
+    </body></html>`;
+
+    const result = await runPostPublishSideEffects(mockDb, {
+      newReportId: '22222222-2222-2222-2222-222222222222',
+      finalCategory: 'customer',
+      metaCompetitors: '',
+      metaSuppliers: 'Robert Bosch, 3M, ALDI',
+      metaSisterParents: 'Schwarz Gruppe, Lidl, Kaufland',
+      metaCompanyName: 'Kaufland',
+      metaCompanyWebsite: 'https://www.kaufland.de',
+      primaryEntName: 'kaufland',
+      title: 'Kaufland (Germany) - 360° 企业战略情报报告',
+      finalMarketRegion: '德国',
+      oldContentHtmlForUpdate: null,
+      cleanHtml: html,
+    });
+
+    // 1. 供应商/母姐妹公司绝不进入 research_tasks 裂变池
+    expect(insertedTasks).toHaveLength(0);
+    expect(result.queuedCompetitors).toEqual([]);
+
+    // 2. Robert Bosch (supplier)、Schwarz Gruppe & Lidl (sister_parent) 精准命中并补链；
+    //    3M（词长 < 4）、ALDI（跨国同名歧义）、Kaufland（自链）均被安全拦截
+    const matchedIds = result.matchedCompetitors.map(m => m.reportId).sort();
+    expect(matchedIds).toEqual(['rep-bosch', 'rep-lidl', 'rep-schwarz']);
+    expect(result.backfilledLinksCount).toBe(3);
+    expect(updatedReports).toHaveLength(1);
+    expect(updatedReports[0].html).toContain('https://marketgraphic.cn/reports/rep-bosch');
+    expect(updatedReports[0].html).toContain('https://marketgraphic.cn/reports/rep-schwarz');
+    expect(updatedReports[0].html).toContain('https://marketgraphic.cn/reports/rep-lidl');
+    expect(updatedReports[0].html).not.toContain('rep-aldi-us');
+    expect(updatedReports[0].html).not.toContain('rep-aldi-de');
+  });
 });
 
 describe('GET /api/agent/reports 别名与域名查重返回契约', () => {

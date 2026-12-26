@@ -6,6 +6,7 @@ import { filterCountriesOnly } from './country-helpers';
 import { computeRelationsForReport, ReportEntityItem } from './relation-calculator';
 import {
   discoverAndQueueCompetitors,
+  matchRelatedEntitiesForLinking,
   cleanCompanyName,
   type MatchedCompetitorReport,
 } from './competitor-discoverer';
@@ -23,6 +24,8 @@ export interface PostPublishSideEffects {
   newReportId: string;
   finalCategory: string;
   metaCompetitors: string;
+  metaSuppliers?: string;
+  metaSisterParents?: string;
   metaCompanyName: string;
   metaCompanyWebsite: string;
   primaryEntName: string;
@@ -412,6 +415,8 @@ export async function publishReportInTx(
       newReportId,
       finalCategory,
       metaCompetitors,
+      metaSuppliers,
+      metaSisterParents,
       metaCompanyName,
       metaCompanyWebsite,
       primaryEntName,
@@ -434,6 +439,8 @@ export async function runPostPublishSideEffects(
     newReportId,
     finalCategory,
     metaCompetitors,
+    metaSuppliers,
+    metaSisterParents,
     metaCompanyName,
     metaCompanyWebsite,
     primaryEntName,
@@ -450,33 +457,60 @@ export async function runPostPublishSideEffects(
     backfilledLinksCount: 0,
   };
 
-  if (finalCategory === 'customer' && metaCompetitors) {
+  if (finalCategory === 'customer' && (metaCompetitors || metaSuppliers || metaSisterParents)) {
     try {
       const sourceComp = metaCompanyName || primaryEntName || title;
-      const discovery = await discoverAndQueueCompetitors(
-        dbClient,
-        metaCompetitors,
-        sourceComp,
-        newReportId,
-        finalMarketRegion || '全球',
-        '竞品裂变发现',
-        metaCompanyWebsite || undefined
-      );
+      const allMatched: MatchedCompetitorReport[] = [];
 
-      summary.matchedCompetitors = discovery.matched;
-      summary.queuedCompetitors = discovery.added;
-      summary.skippedCompetitors = discovery.skipped;
+      if (metaCompetitors) {
+        const discovery = await discoverAndQueueCompetitors(
+          dbClient,
+          metaCompetitors,
+          sourceComp,
+          newReportId,
+          finalMarketRegion || '全球',
+          '竞品裂变发现',
+          metaCompanyWebsite || undefined
+        );
 
-      // 后端超链接兜底：若某竞品已命中既有报告但正文尚未形成超链接，自动补注并更新报告正文
-      if (discovery.matched.length > 0 && cleanHtml) {
+        summary.queuedCompetitors = discovery.added;
+        summary.skippedCompetitors = discovery.skipped;
+        allMatched.push(...discovery.matched);
+      }
+
+      if (metaSuppliers || metaSisterParents) {
+        const relatedMatched = await matchRelatedEntitiesForLinking(
+          dbClient,
+          [
+            { raw: metaSuppliers || '', role: 'supplier' },
+            { raw: metaSisterParents || '', role: 'sister_parent' },
+          ],
+          sourceComp,
+          newReportId,
+          metaCompanyWebsite || undefined
+        );
+        const existingReportIds = new Set(allMatched.map(m => m.reportId));
+        for (const item of relatedMatched) {
+          if (!existingReportIds.has(item.reportId)) {
+            existingReportIds.add(item.reportId);
+            allMatched.push(item);
+          }
+        }
+      }
+
+      summary.matchedCompetitors = allMatched;
+
+      // 后端超链接兜底：若竞品/供应商/母公司/姐妹公司已命中既有报告但正文尚未形成超链接，自动补注并更新报告正文
+      if (allMatched.length > 0 && cleanHtml) {
         const backfill = injectMissingCompetitorLinks(
           cleanHtml,
-          discovery.matched.map(m => ({
+          allMatched.map(m => ({
             competitor: m.competitor,
             rawCompetitor: m.rawCompetitor,
             reportId: m.reportId,
             reportTitle: m.reportTitle,
             reportUrl: m.reportUrl,
+            preferCompetitorSection: m.relationRole !== 'supplier' && m.relationRole !== 'sister_parent',
           }))
         );
 
@@ -486,18 +520,18 @@ export async function runPostPublishSideEffects(
             [backfill.html, newReportId]
           );
           const injectedSet = new Set(backfill.injectedReportIds);
-          summary.matchedCompetitors = discovery.matched.map(m => ({
+          summary.matchedCompetitors = allMatched.map(m => ({
             ...m,
             linkInjected: injectedSet.has(m.reportId),
           }));
           summary.backfilledLinksCount = backfill.totalInjected;
           console.log(
-            `[Competitor Link Backfill] 为报告 ${newReportId} 自动补注 ${backfill.totalInjected} 处竞品超链接 (${backfill.injectedReportIds.join(', ')})`
+            `[Competitor Link Backfill] 为报告 ${newReportId} 自动补注 ${backfill.totalInjected} 处关联企业超链接 (${backfill.injectedReportIds.join(', ')})`
           );
         }
       }
     } catch (discErr: any) {
-      console.error('[WARN] publish: 竞品自动发现处理异常 (已安全隔离):', discErr.message);
+      console.error('[WARN] publish: 竞品/关联企业自动发现与补链异常 (已安全隔离):', discErr.message);
     }
   }
 
