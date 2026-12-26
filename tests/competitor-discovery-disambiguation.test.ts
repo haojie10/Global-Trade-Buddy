@@ -608,4 +608,55 @@ describe('GET /api/agent/reports 别名与域名查重返回契约', () => {
 
     clearAgentReportsAllCache();
   });
+
+  it('旧版 GTB-Agent-EntityLinker/1.0 拉取 all=true 时直接短路返回轻量空列表且不查库，传 force=1 可强制放行', async () => {
+    const prevKey = process.env.AGENT_API_KEY;
+    process.env.AGENT_API_KEY = 'test-master-key';
+
+    const mockDb = {
+      query: vi.fn(async () => ({ rows: [] })),
+    } as unknown as PoolClient;
+
+    let statusCode = 0;
+    let body: any = null;
+    const req = {
+      method: 'GET',
+      query: { all: 'true' },
+      headers: {
+        authorization: 'Bearer test-master-key',
+        'user-agent': 'GTB-Agent-EntityLinker/1.0',
+      },
+      cookies: {},
+    } as any;
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(data: any) {
+        body = data;
+        return this;
+      },
+      setHeader() {
+        return this;
+      },
+    } as any;
+
+    try {
+      await agentReportsHandler(req, res, mockDb);
+      expect(statusCode).toBe(200);
+      expect(body.reports).toEqual([]);
+      expect(body.total).toBe(0);
+      expect(body.delegatedToServerPublish).toBe(true);
+      expect(mockDb.query).not.toHaveBeenCalled();
+
+      // 传 force=1 时放行查库
+      req.query = { all: 'true', force: '1' };
+      await agentReportsHandler(req, res, mockDb);
+      expect(mockDb.query).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevKey === undefined) delete process.env.AGENT_API_KEY;
+      else process.env.AGENT_API_KEY = prevKey;
+    }
+  });
 });

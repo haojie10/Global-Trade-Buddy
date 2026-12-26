@@ -37,6 +37,39 @@ function isAuthorized(req: NextApiRequest): boolean {
   return Boolean(getSession(req));
 }
 
+/**
+ * 判断是否属于旧版上传脚本的 EntityLinker 全量拉取请求：
+ * 后端 POST /api/agent/publish 已统一按三要素规则补注竞品超链接，
+ * 拦截旧版 EntityLinker 拉取 10MB+ 全库 JSON 可彻底释放服务器公网出口带宽，
+ * 同时避免旧版无国家/域名消歧的模糊匹配造成跨国错链。
+ * 如需显式强制拉取全量，传入 ?all=true&force=1 即可放行。
+ */
+export function shouldShortCircuitLegacyEntityLinker(req: NextApiRequest): boolean {
+  const force = req.query?.force;
+  if (force === '1' || force === 'true') return false;
+  const uaRaw = req.headers?.['user-agent'];
+  const ua = Array.isArray(uaRaw) ? uaRaw.join(' ') : String(uaRaw || '');
+  return /GTB-Agent-EntityLinker/i.test(ua);
+}
+
+const LEGACY_LINKER_EMPTY_PAYLOAD = {
+  total: 0,
+  page: 1,
+  pageSize: 500,
+  reports: [] as any[],
+  delegatedToServerPublish: true,
+};
+const LEGACY_LINKER_EMPTY_JSON = JSON.stringify(LEGACY_LINKER_EMPTY_PAYLOAD);
+
+function sendLegacyLinkerShortCircuit(res: NextApiResponse) {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-GTB-Entity-Linker', 'delegated-to-server-publish');
+  if (typeof (res as any).send === 'function') {
+    return res.status(200).send(LEGACY_LINKER_EMPTY_JSON);
+  }
+  return res.status(200).json(LEGACY_LINKER_EMPTY_PAYLOAD);
+}
+
 function getSearchVariants(name: string): string[] {
   const raw = name.trim();
   const variants = new Set<string>();
@@ -324,6 +357,9 @@ export async function agentReportsHandler(req: NextApiRequest, res: NextApiRespo
   const categoryKey = typeof category === 'string' && category && category !== 'All' ? category : 'All';
 
   if (isAll) {
+    if (shouldShortCircuitLegacyEntityLinker(req)) {
+      return sendLegacyLinkerShortCircuit(res);
+    }
     const entry = await fetchAllReportsWithDb(dbClient, categoryKey, baseUrl);
     return sendCachedAllReports(res, entry);
   }
@@ -578,6 +614,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (isAllOnlyRequest) {
     if (!isAuthorized(req)) {
       return res.status(401).json({ error: '未经授权的访问，请提供有效的 Agent API Key 或登录凭证' });
+    }
+    if (shouldShortCircuitLegacyEntityLinker(req)) {
+      return sendLegacyLinkerShortCircuit(res);
     }
     const categoryKey = typeof category === 'string' && category && category !== 'All' ? category : 'All';
     const baseUrl = process.env.SITE_URL || 'https://marketgraphic.cn';
