@@ -16,7 +16,11 @@ import {
   parseCompetitorString,
 } from '../lib/competitor-discoverer';
 import { runPostPublishSideEffects } from '../lib/report-publisher';
-import { agentReportsHandler } from '../pages/api/agent/reports';
+import {
+  agentReportsHandler,
+  clearAgentReportsAllCache,
+  getAllReportsCached,
+} from '../pages/api/agent/reports';
 
 describe('统一三要素实体匹配工具 (lib/entity-matcher)', () => {
   it('正确提取全球常见多级国别根域名并过滤非域名文本', () => {
@@ -499,5 +503,109 @@ describe('GET /api/agent/reports 别名与域名查重返回契约', () => {
     expect(candidateSql).toContain('UNION');
     expect(tasksSql).not.toMatch(/COALESCE\(\s*website/i);
     expect(tasksSql).toContain('UNION');
+  });
+
+  it('GET /api/agent/reports?all=true 严禁扫描 content_html，且采用预聚合 CTE 避免笛卡尔积与磁盘溢出', async () => {
+    const prevKey = process.env.AGENT_API_KEY;
+    process.env.AGENT_API_KEY = 'test-master-key';
+
+    let capturedSql = '';
+    const mockDb = {
+      query: vi.fn(async (sql: string) => {
+        capturedSql = sql;
+        return {
+          rows: [
+            {
+              id: 'rep-1',
+              title: 'REWE Group - 360° 企业战略情报报告',
+              category: 'customer',
+              market_region: '德国',
+              created_at: new Date('2026-12-20T00:00:00Z'),
+              primary_company: 'REWE Group',
+              entity_website: 'https://www.rewe-group.com',
+              entity_aliases: ['REWE'],
+              report_aliases: ['rewe.de'],
+              industry_names: '综合商超',
+            },
+          ],
+        };
+      }),
+    } as unknown as PoolClient;
+
+    let statusCode = 200;
+    let body: any = null;
+    const req = {
+      method: 'GET',
+      query: { all: 'true' },
+      headers: { authorization: 'Bearer test-master-key' },
+      cookies: {},
+    } as any;
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(data: any) {
+        body = data;
+        return this;
+      },
+      setHeader() {
+        return this;
+      },
+    } as any;
+
+    try {
+      await agentReportsHandler(req, res, mockDb);
+    } finally {
+      if (prevKey === undefined) delete process.env.AGENT_API_KEY;
+      else process.env.AGENT_API_KEY = prevKey;
+    }
+
+    expect(statusCode).toBe(200);
+    expect(capturedSql).not.toMatch(/content_html/i);
+    expect(capturedSql).toContain('ea_agg');
+    expect(capturedSql).toContain('rea_agg');
+    expect(capturedSql).toContain('ind_agg');
+    expect(body.total).toBe(1);
+    expect(body.reports[0]).toMatchObject({
+      id: 'rep-1',
+      primary_company: 'REWE Group',
+      website: 'https://www.rewe-group.com',
+      aliases: ['rewe.de', 'REWE'],
+      products: '综合商超',
+    });
+  });
+
+  it('getAllReportsCached 对并发 all=true 请求执行 Single-Flight 合并，并在 TTL 内命中内存缓存', async () => {
+    clearAgentReportsAllCache();
+    let loaderCalls = 0;
+
+    const loader = async () => {
+      loaderCalls += 1;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const payload = { total: 1, page: 1, pageSize: 500, reports: [{ id: 'r-1' }] };
+      return {
+        payload,
+        json: JSON.stringify(payload),
+        expiresAt: Date.now() + 60_000,
+      };
+    };
+
+    const [a, b, c] = await Promise.all([
+      getAllReportsCached('All', 'https://marketgraphic.cn', loader),
+      getAllReportsCached('All', 'https://marketgraphic.cn', loader),
+      getAllReportsCached('All', 'https://marketgraphic.cn', loader),
+    ]);
+    expect(loaderCalls).toBe(1);
+    expect(a.payload.total).toBe(1);
+    expect(b.json).toBe(a.json);
+    expect(c.json).toBe(a.json);
+
+    // TTL 内再次访问仍直接命中缓存
+    const d = await getAllReportsCached('All', 'https://marketgraphic.cn', loader);
+    expect(loaderCalls).toBe(1);
+    expect(d.json).toBe(a.json);
+
+    clearAgentReportsAllCache();
   });
 });

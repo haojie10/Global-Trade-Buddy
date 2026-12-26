@@ -1,5 +1,6 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { PoolClient } from 'pg';
+import pool from '../../../lib/db';
 import { withDb } from '../../../lib/api-handler';
 import { getSession } from '../../../lib/auth';
 import { resolveAgentRole } from '../../../lib/agent-auth';
@@ -9,6 +10,32 @@ import {
   extractHeadMeta,
   splitAliasesMeta,
 } from '../../../lib/entity-matcher';
+
+const ALL_REPORTS_CACHE_TTL_MS = 60_000;
+
+interface AllReportsCacheEntry {
+  payload: {
+    total: number;
+    page: number;
+    pageSize: number;
+    reports: any[];
+  };
+  json: string;
+  expiresAt: number;
+}
+
+const allReportsCache = new Map<string, AllReportsCacheEntry>();
+const allReportsInFlight = new Map<string, Promise<AllReportsCacheEntry>>();
+
+export function clearAgentReportsAllCache() {
+  allReportsCache.clear();
+  allReportsInFlight.clear();
+}
+
+function isAuthorized(req: NextApiRequest): boolean {
+  if (resolveAgentRole(req)) return true;
+  return Boolean(getSession(req));
+}
 
 function getSearchVariants(name: string): string[] {
   const raw = name.trim();
@@ -72,13 +99,8 @@ function mergeAliases(dbAliases: unknown, reportAliases: unknown, headHtml: stri
 
 export async function agentReportsHandler(req: NextApiRequest, res: NextApiResponse, dbClient: PoolClient) {
   // 1. 安全校验：允许合法 Agent API Key（master/contributor）或已登录管理员/用户
-  const agentRole = resolveAgentRole(req);
-
-  if (!agentRole) {
-    const session = getSession(req);
-    if (!session) {
-      return res.status(401).json({ error: '未经授权的访问，请提供有效的 Agent API Key 或登录凭证' });
-    }
+  if (!isAuthorized(req)) {
+    return res.status(401).json({ error: '未经授权的访问，请提供有效的 Agent API Key 或登录凭证' });
   }
 
   const {
@@ -299,60 +321,74 @@ export async function agentReportsHandler(req: NextApiRequest, res: NextApiRespo
 
   // 场景 4: 获取平台全部/分页报告摘要清单 (极低 Token 消耗)
   const isAll = all === 'true' || all === '1';
+  const categoryKey = typeof category === 'string' && category && category !== 'All' ? category : 'All';
+
+  if (isAll) {
+    const entry = await fetchAllReportsWithDb(dbClient, categoryKey, baseUrl);
+    return sendCachedAllReports(res, entry);
+  }
+
   const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
-  const sizeNum = isAll ? 500 : Math.min(200, Math.max(1, parseInt(pageSize as string, 10) || 50));
+  const sizeNum = Math.min(200, Math.max(1, parseInt(pageSize as string, 10) || 50));
   const offset = (pageNum - 1) * sizeNum;
 
-  const hasCategory = Boolean(category && category !== 'All');
+  const hasCategory = categoryKey !== 'All';
   const queryParams: any[] = [];
   let whereCategory = '';
 
   if (hasCategory) {
-    queryParams.push(category);
+    queryParams.push(categoryKey);
     whereCategory = `WHERE r.category = $${queryParams.length}`;
   }
 
   const countRes = await dbClient.query(
     `SELECT COUNT(*)::int AS total FROM reports r ${whereCategory}`,
-    hasCategory ? [category] : []
+    hasCategory ? [categoryKey] : []
   );
   const total = countRes.rows[0]?.total || 0;
 
-  let paginationClause = '';
-  if (!isAll) {
-    queryParams.push(sizeNum);
-    const limitIdx = queryParams.length;
-    queryParams.push(offset);
-    const offsetIdx = queryParams.length;
-    paginationClause = `LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
-  }
+  queryParams.push(sizeNum);
+  const limitIdx = queryParams.length;
+  queryParams.push(offset);
+  const offsetIdx = queryParams.length;
 
+  // NOTE: 分页列表仅查当页 <=200 条结构化字段，不解压 content_html，避免 TOAST I/O 与大字段 GROUP BY
   const listQuery = `
     WITH base_reports AS (
-      SELECT r.id, r.title, r.category, r.market_region, r.created_at,
-             SUBSTRING(r.content_html, 1, 6000) AS head_html
+      SELECT r.id, r.title, r.category, r.market_region, r.created_at
       FROM reports r
       ${whereCategory}
       ORDER BY r.created_at DESC
-      ${paginationClause}
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}
     )
-    SELECT b.id, b.title, b.category, b.market_region, b.created_at, b.head_html,
-           e.canonical_name AS primary_company,
-           e.website AS entity_website,
-           ARRAY_REMOVE(ARRAY_AGG(DISTINCT ea.alias_name), NULL) AS entity_aliases,
-           ARRAY_REMOVE(ARRAY_AGG(DISTINCT rea.alias_name), NULL) AS report_aliases,
+    SELECT b.id, b.title, b.category, b.market_region, b.created_at,
+           pe.primary_company,
+           pe.entity_website,
            (
-             SELECT STRING_AGG(ind.name, ', ') 
-             FROM report_industries ri 
-             JOIN industries ind ON ri.industry_id = ind.id 
+             SELECT ARRAY_AGG(DISTINCT ea.alias_name)
+             FROM entity_aliases ea
+             WHERE ea.entity_id = pe.entity_id
+           ) AS entity_aliases,
+           (
+             SELECT ARRAY_AGG(DISTINCT rea.alias_name)
+             FROM report_entity_aliases rea
+             WHERE rea.report_id = b.id AND rea.entity_id = pe.entity_id
+           ) AS report_aliases,
+           (
+             SELECT STRING_AGG(ind.name, ', ')
+             FROM report_industries ri
+             JOIN industries ind ON ri.industry_id = ind.id
              WHERE ri.report_id = b.id
            ) AS industry_names
     FROM base_reports b
-    LEFT JOIN report_entities re ON b.id = re.report_id AND re.role = 'primary'
-    LEFT JOIN entities e ON re.entity_id = e.id
-    LEFT JOIN entity_aliases ea ON e.id = ea.entity_id
-    LEFT JOIN report_entity_aliases rea ON b.id = rea.report_id AND rea.entity_id = e.id
-    GROUP BY b.id, b.title, b.category, b.market_region, b.created_at, b.head_html, e.canonical_name, e.website
+    LEFT JOIN LATERAL (
+      SELECT e.id AS entity_id, e.canonical_name AS primary_company, e.website AS entity_website
+      FROM report_entities re
+      JOIN entities e ON e.id = re.entity_id
+      WHERE re.report_id = b.id AND re.role = 'primary'
+      ORDER BY re.entity_id
+      LIMIT 1
+    ) pe ON true
     ORDER BY b.created_at DESC
   `;
 
@@ -369,15 +405,193 @@ export async function agentReportsHandler(req: NextApiRequest, res: NextApiRespo
       market_region: r.market_region,
       primary_company: r.primary_company || null,
       company_name: r.primary_company || null,
-      aliases: mergeAliases(r.entity_aliases, r.report_aliases, r.head_html),
-      website: extractMetaFromHtml(r.head_html, 'company_website') || r.entity_website || null,
-      products: r.industry_names || extractMetaFromHtml(r.head_html, 'products') || null,
+      aliases: mergeAliases(r.entity_aliases, r.report_aliases, null),
+      website: r.entity_website || null,
+      products: r.industry_names || null,
       created_at: new Date(r.created_at).toLocaleDateString('zh-CN'),
       url: `${baseUrl}/reports/${r.id}`
     }))
   });
 }
 
-export default withDb(agentReportsHandler, {
+/**
+ * 全量摘要查询（结构化表预聚合，严禁读取 content_html 或在多对多 JOIN 后对大字段 GROUP BY）
+ */
+async function fetchAllReportsWithDb(
+  dbClient: PoolClient,
+  categoryKey: string,
+  baseUrl: string
+): Promise<AllReportsCacheEntry> {
+  const hasCategory = categoryKey !== 'All';
+  const queryParams = hasCategory ? [categoryKey] : [];
+  const whereCategory = hasCategory ? 'WHERE r.category = $1' : '';
+
+  const listQuery = `
+    WITH primary_ent AS (
+      SELECT DISTINCT ON (re.report_id)
+             re.report_id,
+             e.id AS entity_id,
+             e.canonical_name AS primary_company,
+             e.website AS entity_website
+      FROM report_entities re
+      JOIN entities e ON e.id = re.entity_id
+      WHERE re.role = 'primary'
+      ORDER BY re.report_id, re.entity_id
+    ),
+    ea_agg AS (
+      SELECT entity_id, ARRAY_AGG(DISTINCT alias_name) AS entity_aliases
+      FROM entity_aliases
+      GROUP BY entity_id
+    ),
+    rea_agg AS (
+      SELECT report_id, entity_id, ARRAY_AGG(DISTINCT alias_name) AS report_aliases
+      FROM report_entity_aliases
+      GROUP BY report_id, entity_id
+    ),
+    ind_agg AS (
+      SELECT ri.report_id, STRING_AGG(ind.name, ', ') AS industry_names
+      FROM report_industries ri
+      JOIN industries ind ON ind.id = ri.industry_id
+      GROUP BY ri.report_id
+    )
+    SELECT r.id, r.title, r.category, r.market_region, r.created_at,
+           pe.primary_company,
+           pe.entity_website,
+           ea.entity_aliases,
+           rea.report_aliases,
+           ia.industry_names
+    FROM reports r
+    LEFT JOIN primary_ent pe ON pe.report_id = r.id
+    LEFT JOIN ea_agg ea ON ea.entity_id = pe.entity_id
+    LEFT JOIN rea_agg rea ON rea.report_id = r.id AND rea.entity_id = pe.entity_id
+    LEFT JOIN ind_agg ia ON ia.report_id = r.id
+    ${whereCategory}
+    ORDER BY r.created_at DESC
+  `;
+
+  const listRes = await dbClient.query(listQuery, queryParams);
+  const reports = listRes.rows.map(r => ({
+    id: r.id,
+    title: r.title,
+    category: r.category,
+    market_region: r.market_region,
+    primary_company: r.primary_company || null,
+    company_name: r.primary_company || null,
+    aliases: mergeAliases(r.entity_aliases, r.report_aliases, null),
+    website: r.entity_website || null,
+    products: r.industry_names || null,
+    created_at: new Date(r.created_at).toLocaleDateString('zh-CN'),
+    url: `${baseUrl}/reports/${r.id}`
+  }));
+
+  const payload = {
+    total: reports.length,
+    page: 1,
+    pageSize: 500,
+    reports,
+  };
+
+  return {
+    payload,
+    json: JSON.stringify(payload),
+    expiresAt: Date.now() + ALL_REPORTS_CACHE_TTL_MS,
+  };
+}
+
+function sendCachedAllReports(res: NextApiResponse, entry: AllReportsCacheEntry) {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'private, max-age=30');
+  if (typeof (res as any).send === 'function') {
+    return res.status(200).send(entry.json);
+  }
+  return res.status(200).json(entry.payload);
+}
+
+/**
+ * 带 60s 内存缓存与 Single-Flight 并发合并的全量拉取入口。
+ * 在进入 withDb 借用数据库连接之前拦截，避免多 Agent 并发拉取 all=true 耗尽连接池。
+ */
+export async function getAllReportsCached(
+  categoryKey: string,
+  baseUrl: string,
+  loader?: () => Promise<AllReportsCacheEntry>
+): Promise<AllReportsCacheEntry> {
+  const now = Date.now();
+  const cached = allReportsCache.get(categoryKey);
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+
+  const existingFlight = allReportsInFlight.get(categoryKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const flight = (async () => {
+    const start = Date.now();
+    if (loader) {
+      const entry = await loader();
+      allReportsCache.set(categoryKey, entry);
+      return entry;
+    }
+    const dbClient = await pool.connect();
+    try {
+      if (process.env.NODE_ENV === 'test') {
+        const connStr = process.env.TEST_DATABASE_URL || '';
+        const match = connStr.match(/search_path%3D([a-zA-Z0-9_]+)/i) || connStr.match(/search_path=([a-zA-Z0-9_]+)/i);
+        if (match && match[1]) {
+          await dbClient.query(`SET search_path TO ${match[1]}, public`);
+        }
+      }
+      const entry = await fetchAllReportsWithDb(dbClient, categoryKey, baseUrl);
+      allReportsCache.set(categoryKey, entry);
+      console.log(`[agent/reports] refreshed all=true cache (category=${categoryKey}, count=${entry.payload.total}) in ${Date.now() - start}ms`);
+      return entry;
+    } finally {
+      dbClient.release();
+    }
+  })().finally(() => {
+    allReportsInFlight.delete(categoryKey);
+  });
+
+  allReportsInFlight.set(categoryKey, flight);
+  return flight;
+}
+
+const dbWrappedHandler = withDb(agentReportsHandler, {
   methods: ['GET']
 });
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  const { company, website, product, search, category, all } = req.query;
+  const isAllOnlyRequest =
+    !company &&
+    !website &&
+    !product &&
+    !search &&
+    (all === 'true' || all === '1');
+
+  if (isAllOnlyRequest) {
+    if (!isAuthorized(req)) {
+      return res.status(401).json({ error: '未经授权的访问，请提供有效的 Agent API Key 或登录凭证' });
+    }
+    const categoryKey = typeof category === 'string' && category && category !== 'All' ? category : 'All';
+    const baseUrl = process.env.SITE_URL || 'https://marketgraphic.cn';
+    try {
+      const entry = await getAllReportsCached(categoryKey, baseUrl);
+      return sendCachedAllReports(res, entry);
+    } catch (err: any) {
+      console.error('Error in GET /api/agent/reports?all=true:', err);
+      const safeMessage = process.env.NODE_ENV === 'production'
+        ? '服务器内部错误'
+        : (err?.message || 'Internal Server Error');
+      return res.status(500).json({ error: safeMessage });
+    }
+  }
+
+  return dbWrappedHandler(req, res);
+}
